@@ -354,6 +354,7 @@ async def _run_task_graph(ctx: _o().TaskRunContext) -> None:
         "agent_config": ctx.agent_config,
         "input_text": ctx.input_text,
         "workspace_path": ctx.workspace_path,
+        "workspace_paths": list(getattr(ctx, "workspace_paths", None) or [ctx.workspace_path]),
         "conversation_history": [],
         # 私有短期记忆（D43）：会话内跨任务的上下文；读取失败降级为空列表
         "short_term_context": await _o()._load_short_term_context(
@@ -381,6 +382,9 @@ async def _run_task_graph(ctx: _o().TaskRunContext) -> None:
             "target": ctx.input_text,
             "workspace_path": ctx.workspace_path or "",
         },
+        # LA-1：重试次数与召回记忆 ID（LangGraph 未声明字段会被丢弃）
+        "retry_count": int(getattr(ctx, "retry_count", 0) or 0),
+        "memory_recall_ids": [],
     }
 
     # P5/V2：启动图前拉起 run 心跳；plan 挂起期间 ctx 保留，心跳任务不得随之结束。
@@ -585,6 +589,60 @@ async def _report_task_paused(ctx: _o().TaskRunContext) -> None:
         )
 
 
+async def _settle_learning_for_ctx(
+    ctx: _o().TaskRunContext,
+    *,
+    task_status: str,
+    verify_passed: Optional[bool] = None,
+    verify_missing: bool = True,
+    user_stopped: bool = False,
+) -> None:
+    """LA-1：异常/取消终态的反馈结算（开关关闭零调用；失败 fail-soft）。"""
+    try:
+        from app.core import learning  # noqa: WPS433
+
+        if not bool(getattr(_o().settings, "learning_feedback_enabled", False)):
+            return
+        user_corrected = False
+        try:
+            from app.core import steer  # noqa: WPS433
+
+            user_corrected = steer.has_injected(ctx.task_id)
+        except Exception:  # noqa: BLE001
+            pass
+        retry_count = max(0, int(getattr(ctx, "retry_count", 0) or 0))
+        recalled = learning.get_recall(ctx.task_id)
+        await learning.settle_terminal_feedback(
+            task_id=int(ctx.task_id),
+            run_id=str(ctx.run_id or ""),
+            user_id=int(ctx.user_id),
+            agent_id=int(ctx.agent_id),
+            task_status=task_status,
+            budget_exceeded=False,
+            verify_passed=verify_passed,
+            verify_missing=verify_missing,
+            retried=retry_count > 0,
+            user_corrected=user_corrected,
+            user_stopped=user_stopped,
+            recalled=recalled,
+            attempt_no=retry_count,
+        )
+    except Exception as settle_exc:  # noqa: BLE001 - 学习反馈失败不得影响终态收尾
+        logger.warning(
+            "终态学习反馈结算失败（不阻塞收尾）：task_id=%s status=%s error=%s",
+            getattr(ctx, "task_id", 0),
+            task_status,
+            type(settle_exc).__name__,
+        )
+    finally:
+        try:
+            from app.core import learning as _learning  # noqa: WPS433
+
+            _learning.clear_recall(ctx.task_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def _handle_task_error(ctx: _o().TaskRunContext, exc: Exception) -> None:
     """任务执行出错：置 Agent 状态为 error + 发 notification + **回调 Java 置 task 为 error**。
 
@@ -617,6 +675,9 @@ async def _handle_task_error(ctx: _o().TaskRunContext, exc: Exception) -> None:
         )
     except Exception:  # noqa: BLE001 - 证据上报不得干扰错误收尾
         logger.warning("error_raised 语义事件上报失败（不影响错误收尾）：task_id=%s", ctx.task_id)
+    await _settle_learning_for_ctx(
+        ctx, task_status="error", verify_passed=None, verify_missing=True, user_stopped=False
+    )
     try:
         await _o()._emit_agent_status_with_pet(
             user_id=ctx.user_id,
@@ -716,6 +777,9 @@ async def _mark_task_cancelled(ctx: _o().TaskRunContext) -> None:
     """
     from app.core.state import set_agent_status
 
+    await _settle_learning_for_ctx(
+        ctx, task_status="cancelled", verify_passed=None, verify_missing=True, user_stopped=True
+    )
     # 取消即 ctx 释放：心跳不得残留。
     _o()._stop_run_heartbeat(ctx.task_id)
     # V3-P：任务已取消（属 ctx 释放路径），撤销标记同样清理。
@@ -1903,6 +1967,7 @@ async def _remember_ctx_breadcrumb(ctx: _o().TaskRunContext) -> None:
                 # P5/R5：重启后续跑要按原 run 补心跳/回调，run_id 必须随面包屑存活。
                 "run_id": ctx.run_id,
                 "workspace_path": ctx.workspace_path,
+                "workspace_paths": list(ctx.workspace_paths or [ctx.workspace_path]),
                 "input_text": ctx.input_text,
                 "command_mode": ctx.command_mode,
                 "token_budget": ctx.token_budget,
@@ -1944,6 +2009,18 @@ async def _clear_ctx_breadcrumb(task_id: int) -> None:
         logger.debug("删除任务上下文面包屑失败：task_id=%s", task_id, exc_info=True)
 
 
+def _restore_workspace_paths(primary: str, raw_paths: Any) -> list[str]:
+    """LA-13：从面包屑恢复多文件夹白名单（旧面包屑缺字段时回退 [primary]）。"""
+    paths: list[str] = []
+    if primary:
+        paths.append(primary)
+    if isinstance(raw_paths, (list, tuple)):
+        for item in raw_paths:
+            if isinstance(item, str) and item.strip() and item not in paths:
+                paths.append(item)
+    return paths
+
+
 async def _restore_ctx_breadcrumb(task_id: int) -> Optional[_o().TaskRunContext]:
     """按面包屑重建运行上下文；没有面包屑返回 None（调用方照旧报 404）。"""
     try:
@@ -1980,6 +2057,9 @@ async def _restore_ctx_breadcrumb(task_id: int) -> Optional[_o().TaskRunContext]
             user_id=int(data["user_id"]),
             command_mode=data.get("command_mode") or "plan",
             workspace_path=data.get("workspace_path") or "",
+            workspace_paths=_restore_workspace_paths(
+                data.get("workspace_path") or "", data.get("workspace_paths")
+            ),
             input_text=data.get("input_text") or "",
             # 图状态由 checkpoint 提供，这里的 agent_config 只用于状态回调/报错，
             # 不需要也不应该重新查库（重启后 agent 可能已被改过）。

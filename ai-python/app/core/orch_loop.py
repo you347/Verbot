@@ -197,6 +197,8 @@ async def _call_llm_for_reply(
 ) -> str:
     """调 LLM 生成最终回复：**ReAct 工具循环**（P1 落地设计 §5.2 / §5.3）。
 
+    LA-13：``state.workspace_paths`` 为分组多文件夹白名单（缺省回退 [workspace_path]）。
+
     【§5.3 二选一的抉择】：本实现选用 **百炼原生 tool calling**（``model.bind_tools``），
     而非手写 plan/reflect 结构。理由：① registry 的工具元数据（``ToolSpec.parameters``）
     可直接生成 OpenAI function schema，无需另写一套解析器；② 原生 tool calling 由模型
@@ -298,6 +300,12 @@ async def _call_llm_for_reply(
             context_budget = max(
                 1, int(getattr(_o().settings, "ag_context_budget_chars", 12000))
             )
+            raw_workspace_paths = list(state_view.get("workspace_paths") or [])
+            extra_roots = [
+                str(path)
+                for path in raw_workspace_paths
+                if str(path or "").strip() and str(path) != str(workspace_path)
+            ]
             bundle = collect_context(
                 workspace_root=workspace_path,
                 input_text=state_input,
@@ -306,6 +314,7 @@ async def _call_llm_for_reply(
                 budget_chars=context_budget,
                 max_files=max(1, int(getattr(_o().settings, "ag_context_max_files", 2000))),
                 max_file_bytes=max(1, int(getattr(_o().settings, "ag_context_max_file_bytes", 262144))),
+                extra_roots=extra_roots,
             )
             if bundle.text:
                 ag_context_text = bundle.text
@@ -344,6 +353,7 @@ async def _call_llm_for_reply(
     system_text = _o().render_react_system_prompt(
         agent_system_prompt=agent_config.system_prompt or "",
         workspace_path=workspace_path,
+        workspace_paths=list(state_view.get("workspace_paths") or []) or None,
         memory_context=memory_context,
         command_mode=str(state_view.get("command_mode") or ""),
         plan_steps=plan_steps,
@@ -999,6 +1009,7 @@ async def _call_llm_for_reply(
                 name,
                 call_args,
                 workspace_path,
+                workspace_paths=list((state or {}).get("workspace_paths") or []) or None,
                 child_mode=child_mode or None,
                 authoritative_mode=user_task_mode,
                 # WB-15 C1：团队通道用 state.permission_mode 强制策略层；
@@ -1417,6 +1428,7 @@ async def _call_llm_for_reply(
                                 name=name,
                                 call_args=call_args,
                                 workspace_path=workspace_path,
+                                workspace_paths=list((state or {}).get("workspace_paths") or []) or None,
                                 agent_id=agent_id,
                                 task_id=task_id,
                                 step_order=step_order,
@@ -1440,6 +1452,7 @@ async def _call_llm_for_reply(
                             name=name,
                             call_args=call_args,
                             workspace_path=workspace_path,
+                            workspace_paths=list((state or {}).get("workspace_paths") or []) or None,
                             agent_id=agent_id,
                             task_id=None,
                             step_order=step_order,

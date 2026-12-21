@@ -79,6 +79,11 @@ TMPFS_TMP_NET = "/tmp:rw,size=128m"
 #: 单次返回给模型的输出上限（超出置 ``truncated=True``，禁止静默截断）
 MAX_OUTPUT_CHARS = 20000
 
+#: LA-13 多文件夹：关联文件夹在容器内的只读挂载前缀（主文件夹仍是 /workspace:ro）
+EXTRA_RO_PREFIX = "/workspace_ro/"
+#: 关联文件夹只读挂载上限（与项目分组上限一致：主文件夹 + 最多 8 个关联文件夹）
+EXTRA_RO_MAX_MOUNTS = 8
+
 # ---------------------------------------------------------------------------
 # 流式 Job 输出（H3A-P1；与 R-Batch3A §5.2 配置默认值一致，不得自行放宽）
 # ---------------------------------------------------------------------------
@@ -174,6 +179,49 @@ def _join_host(root: str, rel: str) -> str:
     if len(base) >= 2 and base[1] == ":":
         base = base.replace("\\", "/")
     return base + ("/" + rel if rel else "")
+
+
+def extra_readonly_mounts(
+    workspace_path: Optional[str],
+    extra_workspaces: Optional[Sequence[str | os.PathLike[str]]],
+) -> list[tuple[str, str]]:
+    """计算关联文件夹的容器只读挂载对 ``[(host_path, container_path)]``。
+
+    规则（LA-13 §18 / D65 边界扩展）：
+      - 主文件夹（workspace_path）不重复挂载；空值/重复/不存在目录跳过；
+      - 按入参顺序确定性编号 ``/workspace_ro/1``、``/workspace_ro/2`` …（最多 8 个）；
+      - 仅返回挂载对，不读取内容；调用方始终以 ``:ro`` 挂载，不扩大容器可写面。
+    """
+    primary = str(workspace_path or "").strip()
+    try:
+        seen = {os.path.normcase(os.path.abspath(primary))} if primary else set()
+    except OSError:  # pragma: no cover - 极端路径失败按原字符串
+        seen = {primary} if primary else set()
+    mounts: list[tuple[str, str]] = []
+    for raw in extra_workspaces or ():
+        try:
+            text = os.fspath(raw) if isinstance(raw, (str, os.PathLike)) else ""
+        except TypeError:
+            continue
+        text = str(text or "").strip()
+        if not text:
+            continue
+        try:
+            identity = os.path.normcase(os.path.abspath(text))
+        except OSError:
+            identity = text
+        if identity in seen:
+            continue
+        seen.add(identity)
+        try:
+            if not Path(text).is_dir():
+                continue
+        except OSError:
+            continue
+        mounts.append((text, f"{EXTRA_RO_PREFIX}{len(mounts) + 1}"))
+        if len(mounts) >= EXTRA_RO_MAX_MOUNTS:
+            break
+    return mounts
 
 
 def _host_path(path: str | Path) -> str:
@@ -391,11 +439,21 @@ class SandboxExecutor:
 
     # -- 参数拼装 -----------------------------------------------------------
 
-    def _mounts(self, *, workspace_path: Optional[str], writable_output: bool) -> list[str]:
-        """绑定挂载：工作区**只读**、``output/`` **可写**（§四）。"""
+    def _mounts(
+        self,
+        *,
+        workspace_path: Optional[str],
+        writable_output: bool,
+        extra_mounts: Sequence[tuple[str, str]] = (),
+    ) -> list[str]:
+        """绑定挂载：工作区**只读**、关联文件夹**只读**、``output/`` **可写**（§四 / LA-13）。"""
         mounts: list[str] = []
         if workspace_path:
             mounts += ["-v", f"{_host_path(workspace_path)}:/workspace:ro"]
+        for host, container in extra_mounts or ():
+            if not host or not container.startswith(EXTRA_RO_PREFIX):
+                continue
+            mounts += ["-v", f"{_host_path(host)}:{container}:ro"]
         if writable_output:
             output_dir = settings.sandbox_output_path
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -413,6 +471,7 @@ class SandboxExecutor:
         tmpfs: str,
         workdir: str = "/workspace",
         labels: Optional[Mapping[str, str]] = None,
+        extra_mounts: Sequence[tuple[str, str]] = (),
     ) -> list[str]:
         exe = self.docker_path()
         if exe is None:  # pragma: no cover - 由 assert_available 先行拦截
@@ -437,7 +496,11 @@ class SandboxExecutor:
             # 只读根 + 无 home 目录：把 HOME 指到 tmpfs，避免库写缓存报错
             "-e", "HOME=/tmp",
             "-e", "PYTHONDONTWRITEBYTECODE=1",
-            *self._mounts(workspace_path=workspace_path, writable_output=writable_output),
+            *self._mounts(
+                workspace_path=workspace_path,
+                writable_output=writable_output,
+                extra_mounts=extra_mounts,
+            ),
             *label_args,
             image,
         ]
@@ -533,6 +596,7 @@ class SandboxExecutor:
         source: str,
         *,
         workspace_path: Optional[str] = None,
+        extra_mounts: Sequence[tuple[str, str]] = (),
         timeout_s: int = TIMEOUT_SECONDS,
         name: Optional[str] = None,
     ) -> SandboxRunResult:
@@ -550,6 +614,7 @@ class SandboxExecutor:
             writable_output=True,
             network="none",
             tmpfs=TMPFS_TMP,
+            extra_mounts=extra_mounts,
         ) + ["python", "-c", source]
         return self._execute(argv, name=name, timeout_s=timeout_s)
 
@@ -558,6 +623,7 @@ class SandboxExecutor:
         command: str,
         *,
         workspace_path: Optional[str] = None,
+        extra_mounts: Sequence[tuple[str, str]] = (),
         timeout_s: int = TIMEOUT_SECONDS,
         name: Optional[str] = None,
     ) -> SandboxRunResult:
@@ -571,6 +637,7 @@ class SandboxExecutor:
             writable_output=True,
             network="none",
             tmpfs=TMPFS_TMP,
+            extra_mounts=extra_mounts,
         ) + ["sh", "-c", command]
         return self._execute(argv, name=name, timeout_s=timeout_s)
 
@@ -701,6 +768,19 @@ def _validate_streaming_spec(spec: StreamingJobSpec) -> None:
             raise ValueError("payload.workspace_path 必须是字符串路径") from exc
         if not isinstance(workspace_fs, str):
             raise ValueError("payload.workspace_path 必须是字符串路径")
+    extra_workspaces = spec.payload.get("extra_workspace_paths")
+    if extra_workspaces is not None:
+        if not isinstance(extra_workspaces, (list, tuple)) or len(extra_workspaces) > EXTRA_RO_MAX_MOUNTS:
+            raise ValueError(
+                f"payload.extra_workspace_paths 必须是 ≤{EXTRA_RO_MAX_MOUNTS} 项路径数组"
+            )
+        for entry in extra_workspaces:
+            try:
+                entry_fs = os.fspath(entry)
+            except TypeError as exc:
+                raise ValueError("payload.extra_workspace_paths 项必须是字符串路径") from exc
+            if not isinstance(entry_fs, str) or not entry_fs.strip():
+                raise ValueError("payload.extra_workspace_paths 项必须是非空字符串路径")
 
     if spec.run_id is not None:
         _label_value("run_id", spec.run_id, allow_empty=True)
@@ -748,6 +828,9 @@ def _streaming_argv(
 
     workspace = spec.payload.get("workspace_path")
     workspace_path = os.fspath(workspace) if workspace is not None else None
+    extra_mounts = extra_readonly_mounts(
+        workspace_path, spec.payload.get("extra_workspace_paths")
+    )
     return executor._base_argv(
         name=container_name,
         image=EXEC_IMAGE,
@@ -756,6 +839,7 @@ def _streaming_argv(
         network="none",
         tmpfs=TMPFS_TMP,
         labels=labels,
+        extra_mounts=extra_mounts,
     ) + inner
 
 

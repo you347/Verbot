@@ -279,6 +279,7 @@ def _search_entries(
     pattern: str,
     recursive: bool,
     workspace_path: Optional[str],
+    workspace_paths: Optional[list[str]] = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """同步检索（R-01：由 ``asyncio.to_thread`` 执行，避免阻塞事件循环）。"""
     iterator = root.rglob(pattern) if recursive else root.glob(pattern)
@@ -287,7 +288,9 @@ def _search_entries(
     for item in iterator:
         # 对每个命中项再校验一次路径：白名单内的 junction/符号链接可能指向外部
         try:
-            resolved = resolve_safe_path(item, workspace_path=workspace_path)
+            resolved = resolve_safe_path(
+                item, workspace_path=workspace_path, workspace_paths=workspace_paths
+            )
         except PathNotAllowedError:
             logger.warning("file_search 跳过越界命中：%s", item)
             continue
@@ -331,22 +334,29 @@ async def file_search(
     recursive: bool = True,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
-    """在检索根内按通配符查找文件，返回匹配项元数据（上限 50 条）。"""
+    """在检索根内按通配符查找文件，返回匹配项元数据（上限 50 条）。
+
+    LA-13：``workspace_paths``（分组多文件夹）均为可读写白名单根；相对路径优先主文件夹。
+    """
     start = time.perf_counter()
     assert_tool_invokable("file_search")
     enforce_rate_limit(agent_id)
 
     root = resolve_safe_path(
-        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=True
+        normalize_agent_path(path, workspace_path),
+        workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
+        must_exist=True,
     )
     if not root.is_dir():
         raise ApiError(ErrorCode.PARAM_INVALID, "检索根不是目录", http_status=400)
 
     # R-01：目录遍历/逐项校验是同步 IO，卸载到线程池（签名与返回结构不变）。
     entries, truncated = await asyncio.to_thread(
-        _search_entries, root, pattern, recursive, workspace_path
+        _search_entries, root, pattern, recursive, workspace_path, workspace_paths
     )
 
     message = f"共匹配 {len(entries)} 项" + ("（已截断至上限 50 条）" if truncated else "")
@@ -365,6 +375,7 @@ async def file_read(
     page: Optional[int] = None,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """读取白名单内文件并按扩展名分派解析器，返回抽取文本。"""
@@ -373,7 +384,10 @@ async def file_read(
     enforce_rate_limit(agent_id)
 
     resolved = resolve_safe_path(
-        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=True
+        normalize_agent_path(path, workspace_path),
+        workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
+        must_exist=True,
     )
     if resolved.is_dir():
         raise ApiError(ErrorCode.PARAM_INVALID, "目标是目录，无法读取", http_status=400)
@@ -438,9 +452,14 @@ async def file_write(
     mode: str = "w",
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
-    """把文本写入白名单路径（产出目录 output/ 或当前工作区），返回路径与字节数。"""
+    """把文本写入白名单路径（产出目录 output/ 或工作区/关联文件夹），返回路径与字节数。
+
+    LA-13：``workspace_paths``（分组多文件夹）均可写；相对路径未显式指定时默认落主文件夹，
+    绝对路径落在任一关联文件夹内均允许；output/ 仍为独立可写根。
+    """
     start = time.perf_counter()
     assert_tool_invokable("file_write")
     enforce_rate_limit(agent_id)
@@ -448,13 +467,19 @@ async def file_write(
     if mode not in ("w", "a"):
         raise ApiError(ErrorCode.PARAM_INVALID, "mode 只支持 'w' 或 'a'", http_status=400)
 
-    # 通用白名单（含 workspace），再叠加"仅产出目录或工作区"的限定
+    # 通用白名单（含 workspace / workspace_paths），再叠加"仅产出目录或工作区"的限定
     resolved = resolve_safe_path(
-        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=False
+        normalize_agent_path(path, workspace_path),
+        workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
+        must_exist=False,
     )
     allowed_roots = [settings.sandbox_output_path]
     if workspace_path:
         allowed_roots.append(Path(workspace_path))
+    for extra in workspace_paths or []:
+        if isinstance(extra, str) and extra.strip():
+            allowed_roots.append(Path(extra))
     if not is_path_allowed(resolved, allowed_roots):
         logger.warning("file_write 拒绝写入允许目录之外的路径：%s", path)
         raise PathNotAllowedError(str(path))

@@ -89,20 +89,30 @@ def _is_secret_file(path: Path) -> bool:
     return name.endswith(_SECRET_SUFFIXES)
 
 
-def _write_roots(workspace_path: Optional[str]) -> list[Path]:
+def _write_roots(
+    workspace_path: Optional[str], workspace_paths: Optional[list[str]] = None
+) -> list[Path]:
     roots = [Path(settings.sandbox_output_path)]
     if workspace_path:
         roots.append(Path(workspace_path))
+    for extra in workspace_paths or []:
+        if isinstance(extra, str) and extra.strip():
+            roots.append(Path(extra))
     return roots
 
 
-def _resolve_editable(path: str, workspace_path: Optional[str]) -> Path:
+def _resolve_editable(
+    path: str, workspace_path: Optional[str], workspace_paths: Optional[list[str]] = None
+) -> Path:
     resolved = resolve_safe_path(
-        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=True
+        normalize_agent_path(path, workspace_path),
+        workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
+        must_exist=True,
     )
     if not resolved.is_file():
         raise ApiError(ErrorCode.PARAM_INVALID, "目标是目录或不存在，无法编辑", http_status=400)
-    if not is_path_allowed(resolved, _write_roots(workspace_path)):
+    if not is_path_allowed(resolved, _write_roots(workspace_path, workspace_paths)):
         raise PathNotAllowedError(str(path))
     return resolved
 
@@ -169,6 +179,7 @@ async def file_edit(
     expected_replacements: Optional[int] = None,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """精确替换文件中的文本；默认唯一命中，歧义时拒绝而不是猜。"""
@@ -181,7 +192,7 @@ async def file_edit(
     if not old:
         raise ApiError(ErrorCode.PARAM_INVALID, "old_text 不能为空", http_status=400)
 
-    resolved = await asyncio.to_thread(_resolve_editable, path, workspace_path)
+    resolved = await asyncio.to_thread(_resolve_editable, path, workspace_path, workspace_paths)
     content, _ = await asyncio.to_thread(_read_editable_text, resolved)
     actual_old, newline = _match_variant(content, old)
     count = content.count(actual_old)
@@ -316,6 +327,7 @@ async def apply_patch(
     patch: str,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """应用 unified diff；任一 hunk 不匹配即整体拒绝，不做部分写入。"""
@@ -326,7 +338,7 @@ async def apply_patch(
     if not str(patch or "").strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "patch 不能为空", http_status=400)
 
-    resolved = await asyncio.to_thread(_resolve_editable, path, workspace_path)
+    resolved = await asyncio.to_thread(_resolve_editable, path, workspace_path, workspace_paths)
     for raw_line in str(patch).splitlines():
         if raw_line.startswith("+++ "):
             header_path = raw_line[4:].split("	", 1)[0].strip()
@@ -370,7 +382,9 @@ async def apply_patch(
     )
 
 
-def _iter_search_files(root: Path, workspace_path: Optional[str]) -> Iterable[Path]:
+def _iter_search_files(
+    root: Path, workspace_path: Optional[str], workspace_paths: Optional[list[str]] = None
+) -> Iterable[Path]:
     if root.is_file():
         if not _is_secret_file(root):
             yield root
@@ -393,7 +407,9 @@ def _iter_search_files(root: Path, workspace_path: Optional[str]) -> Iterable[Pa
             except OSError:
                 continue
             try:
-                resolved = resolve_safe_path(candidate, workspace_path=workspace_path)
+                resolved = resolve_safe_path(
+                    candidate, workspace_path=workspace_path, workspace_paths=workspace_paths
+                )
             except PathNotAllowedError:
                 continue
             scanned += 1
@@ -420,6 +436,7 @@ def _search_sync(
     root: Path,
     *,
     workspace_path: Optional[str],
+    workspace_paths: Optional[list[str]] = None,
     matcher: re.Pattern[str],
     glob_patterns: list[str],
     max_results: int,
@@ -428,7 +445,7 @@ def _search_sync(
     matches: list[dict[str, Any]] = []
     scanned = 0
     truncated = False
-    for path in _iter_search_files(root, workspace_path):
+    for path in _iter_search_files(root, workspace_path, workspace_paths):
         text = _read_search_text(path)
         if text is None:
             continue
@@ -610,6 +627,7 @@ async def grep(
     context_lines: int = 0,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """按内容/正则检索工作区文本；返回文件、行、列与预览。"""
@@ -623,6 +641,7 @@ async def grep(
         resolve_safe_path,
         normalize_agent_path(path, workspace_path),
         workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
         must_exist=True,
     )
     if not recursive and root.is_dir():
@@ -713,6 +732,7 @@ async def grep(
         _search_sync,
         root,
         workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
         matcher=matcher,
         glob_patterns=patterns,
         max_results=limit,
@@ -756,6 +776,7 @@ async def code_search(
     max_results: int = 100,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """按符号检索定义/引用；返回结构化命中并标记疑似定义行。"""
@@ -770,6 +791,7 @@ async def code_search(
         resolve_safe_path,
         normalize_agent_path(path, workspace_path),
         workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
         must_exist=True,
     )
     pattern = rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])"
@@ -781,6 +803,7 @@ async def code_search(
         _search_sync,
         root,
         workspace_path=workspace_path,
+        workspace_paths=workspace_paths,
         matcher=matcher,
         glob_patterns=glob_patterns,
         max_results=limit,

@@ -48,9 +48,10 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from app.context.security import scrub_secrets as _redact_secrets
+from app.core import learning, learning_rules
 from app.core.config import settings
 from app.core.prompts.memory_extract import (
     EXTRACT_PROMPT_HEADER as _EXTRACT_PROMPT_HEADER,
@@ -1445,6 +1446,7 @@ async def search_agent_memories(
     query: str,
     memory_types: Sequence[str] = ("agent_memory",),
     top_k: int = 5,
+    ranking_variant: str = "baseline",
 ) -> list[dict[str, Any]]:
     """在一个 Agent 的 collection 内做**语义检索**（T29 动作④）。
 
@@ -1453,12 +1455,17 @@ async def search_agent_memories(
     - Chroma 不可用**抛错**，**禁止**降级成关键词匹配（会静默给出错误结果）；
     - 命中后按 ``chroma_id`` 回查 ``memory_vectors``，再回查 ``agent_memories``，
       只返回**未删除**的记忆；``global_memory`` 不在 Agent collection 内，直接拒。
+    - ``ranking_variant``（LA-06，additive）：``baseline`` 保持旧行为（默认）；
+      ``utility`` 取更宽候选池后按 ``rank_candidates`` 用效用分重排再取 top_k。
     """
     text = (query or "").strip()
     if not text:
         raise ApiError(ErrorCode.PARAM_INVALID, "语义检索需要非空查询文本", http_status=400)
     if top_k <= 0:
         raise ApiError(ErrorCode.PARAM_INVALID, "top_k 必须为正整数", http_status=400)
+    variant = str(ranking_variant or "baseline").strip().lower()
+    if variant not in ("baseline", "utility"):
+        raise ApiError(ErrorCode.PARAM_INVALID, "ranking_variant 只能是 baseline 或 utility", http_status=400)
     types = tuple(memory_types or ())
     if not types:
         raise ApiError(
@@ -1481,12 +1488,13 @@ async def search_agent_memories(
     from app.services import vector_store
 
     collection_name = vector_store.agent_collection_name(user_id, agent_id)
+    candidate_k = max(top_k * 3, top_k) if variant == "utility" else top_k
     try:
         raw = vector_store.query_similar(
             collection_name=collection_name,
             memory_types=types,
             query_text=text,
-            n_results=top_k,
+            n_results=candidate_k,
         )
     except ApiError:
         raise
@@ -1533,7 +1541,38 @@ async def search_agent_memories(
             hit["memory"] = memory
             hit["content"] = memory["content"]
         hits.append(hit)
+    if variant == "utility" and hits:
+        await _attach_agent_utility_scores(user_id, agent_id, hits)
+        hits = learning_rules.rank_candidates(
+            hits,
+            lambda_util=float(getattr(settings, "memory_utility_lambda", 0.25)),
+        )[:top_k]
     return hits
+
+
+async def _attach_agent_utility_scores(
+    user_id: int, agent_id: int, hits: list[dict[str, Any]]
+) -> None:
+    """为命中的私有记忆附加效用量（LA-06 重排用；缺失按冷启动 0.5 处理）。"""
+    for hit in hits:
+        if hit.get("memory_type") != "agent_memory":
+            continue
+        source_id = int(hit.get("source_id") or 0)
+        if source_id <= 0:
+            continue
+        row = await _afetch_one(
+            "SELECT utility_score, confidence, verified FROM agent_memories "
+            "WHERE id = :memory_id AND user_id = :user_id AND agent_id = :agent_id",
+            {"memory_id": source_id, "user_id": user_id, "agent_id": agent_id},
+        )
+        if not row:
+            continue
+        try:
+            hit["utility_score"] = float(row.get("utility_score"))
+        except (TypeError, ValueError):
+            hit["utility_score"] = learning_rules.DEFAULT_UTILITY
+        hit["confidence"] = row.get("confidence")
+        hit["verified"] = bool(row.get("verified"))
 
 
 async def reindex_agent_memories(user_id: int, agent_id: int) -> dict[str, Any]:
@@ -1781,6 +1820,10 @@ async def _resolve_global_memories_authority(
                     "content": content,
                     "version": version,
                     "valid_until": item.get("valid_until"),
+                    # LA-1 additive：Java 权威回读附带效用字段（旧后端缺省为 None）
+                    "utility_score": item.get("utility_score"),
+                    "confidence": item.get("confidence"),
+                    "verified": item.get("verified"),
                 }
     return resolved
 
@@ -1905,6 +1948,7 @@ async def search_global_memories(
     user_id: int,
     query: str,
     top_k: int = 5,
+    ranking_variant: str = "baseline",
 ) -> list[dict[str, Any]]:
     """在用户的共享 collection 内做**语义检索**，并回读 Java 权威状态。
 
@@ -1918,6 +1962,7 @@ async def search_global_memories(
 
     ``memory`` 字段恒为 ``None``：共享记忆内容归属 Java（铁律 1）；
     命中项新增 ``memory_version`` / ``authority="java"``。
+    ``ranking_variant="utility"``（LA-06，additive）按 Java 回读的效用分重排。
     """
     global _LAST_SHARED_RECALL_SOURCE
 
@@ -1926,16 +1971,20 @@ async def search_global_memories(
         raise ApiError(ErrorCode.PARAM_INVALID, "语义检索需要非空查询文本", http_status=400)
     if top_k <= 0:
         raise ApiError(ErrorCode.PARAM_INVALID, "top_k 必须为正整数", http_status=400)
+    variant = str(ranking_variant or "baseline").strip().lower()
+    if variant not in ("baseline", "utility"):
+        raise ApiError(ErrorCode.PARAM_INVALID, "ranking_variant 只能是 baseline 或 utility", http_status=400)
 
     from app.services import vector_store
 
     collection_name = vector_store.global_collection_name(user_id)
+    candidate_k = max(top_k * 3, top_k) if variant == "utility" else top_k
     try:
         raw = vector_store.query_similar(
             collection_name=collection_name,
             memory_types=("global_memory",),
             query_text=text,
-            n_results=top_k,
+            n_results=candidate_k,
         )
     except ApiError:
         raise
@@ -2006,8 +2055,745 @@ async def search_global_memories(
         hit["valid_until"] = item.get("valid_until")
         hit["category"] = item.get("category")
         hit["authority"] = "java"
+        if item.get("utility_score") is not None:
+            hit["utility_score"] = item.get("utility_score")
         verified.append(hit)
+    if variant == "utility" and verified:
+        verified = learning_rules.rank_candidates(
+            verified,
+            lambda_util=float(getattr(settings, "memory_utility_lambda", 0.25)),
+        )[:top_k]
     return verified
+
+
+# ---------------------------------------------------------------------------
+# 混合检索（LA-2 / LA-07）：Chroma 向量 + MySQL FULLTEXT ngram + RRF
+# ---------------------------------------------------------------------------
+
+#: Java 共享记忆词面检索端点（LA-2 / LA-07）。
+_JAVA_GLOBAL_SEARCH_PATH = "/api/v1/callback/memories/global/search"
+
+#: 混合检索两路候选上限（§6.4：各取 top 20）
+HYBRID_CANDIDATE_TOP_K = 20
+
+#: RRF 参数初始值（§6.4，配置项）
+HYBRID_RRF_K = 60
+HYBRID_RRF_WEIGHTS: dict[str, float] = {"vector": 1.0, "fts": 0.8}
+
+#: 最近一次混合检索诊断（只含模式/降级枚举/计数；不含正文）
+_LAST_HYBRID_DIAGNOSTIC: dict[str, Any] = {}
+
+
+def get_last_hybrid_diagnostic() -> dict[str, Any]:
+    """返回最近一次混合检索诊断（测试/排障用；不含记忆正文）。"""
+    return dict(_LAST_HYBRID_DIAGNOSTIC)
+
+
+def _set_hybrid_diagnostic(**values: Any) -> None:
+    _LAST_HYBRID_DIAGNOSTIC.clear()
+    _LAST_HYBRID_DIAGNOSTIC.update(values)
+
+
+def _hybrid_hit_key(hit: Mapping[str, Any]) -> str:
+    return f"{hit.get('memory_type') or 'memory'}:{hit.get('source_id')}"
+
+
+async def _search_agent_memories_fts(
+    user_id: int,
+    agent_id: int,
+    query: str,
+    *,
+    top_k: int = HYBRID_CANDIDATE_TOP_K,
+) -> list[dict[str, Any]]:
+    """私有记忆 FULLTEXT ngram 词面检索（LA-07）。
+
+    失败（索引缺失/MySQL 不可用/ngram 未配置）一律显式上抛，由混合层标记降级，
+    不得伪装成完整结果。
+    """
+    text = (query or "").strip()
+    if not text:
+        return []
+    limit = max(1, min(int(top_k), HYBRID_CANDIDATE_TOP_K))
+    rows = await _afetch_all(
+        "SELECT id, user_id, agent_id, workspace_id, category, content, source, vector_id, "
+        "expiry_type, is_deleted, version, confidence, verified, valid_until, acl, "
+        "created_at, updated_at, utility_score, "
+        "MATCH(content) AGAINST (:query IN NATURAL LANGUAGE MODE) AS score "
+        "FROM agent_memories "
+        "WHERE user_id = :user_id AND agent_id = :agent_id AND is_deleted = 0 "
+        "AND (valid_until IS NULL OR valid_until > :now) "
+        "AND MATCH(content) AGAINST (:query IN NATURAL LANGUAGE MODE) "
+        "ORDER BY score DESC, id DESC LIMIT :limit",
+        {
+            "query": text,
+            "user_id": int(user_id),
+            "agent_id": int(agent_id),
+            "now": _now_str(),
+            "limit": limit,
+        },
+    )
+    hits: list[dict[str, Any]] = []
+    for row in rows:
+        content = str(row.get("content") or "")
+        memory = get_agent_memory_row(row)
+        hits.append(
+            {
+                "chroma_id": row.get("vector_id"),
+                "memory_type": "agent_memory",
+                "source_id": int(row.get("id") or 0),
+                "agent_id": int(agent_id),
+                "collection_name": "",
+                "distance": None,
+                "content": content,
+                "memory": memory,
+                "retrieval": "fts",
+                "fts_score": float(row.get("score") or 0.0),
+            }
+        )
+    return hits
+
+
+def get_agent_memory_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """把 SQL 行规整为与 ``get_agent_memory`` 同构的私有记忆字典（供渲染/反馈取 id）。"""
+    memory = dict(row)
+    memory["acl"] = _parse_acl(memory.get("acl"))
+    if memory.get("verified") is not None:
+        memory["verified"] = int(memory["verified"])
+    if memory.get("is_deleted") is not None:
+        memory["is_deleted"] = int(memory["is_deleted"])
+    return memory
+
+
+async def _search_global_memories_fts(
+    user_id: int,
+    query: str,
+    *,
+    top_k: int = HYBRID_CANDIDATE_TOP_K,
+) -> list[dict[str, Any]]:
+    """共享记忆 FULLTEXT 词面检索：经 Java 内部端点，正文只取 Java 权威值。"""
+    text = (query or "").strip()
+    if not text:
+        return []
+    limit = max(1, min(int(top_k), HYBRID_CANDIDATE_TOP_K))
+    try:
+        internal_key = settings.require_internal_key()
+    except RuntimeError as exc:
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+
+    from app.core.http import internal_async_client
+
+    headers = {
+        "X-Internal-Key": internal_key,
+        "Accept": "application/json",
+    }
+    async with internal_async_client(
+        base_url=settings.java_api_base_url.rstrip("/"),
+        timeout=_RESOLVE_TIMEOUT,
+        headers=headers,
+    ) as client:
+        response = await client.get(
+            _JAVA_GLOBAL_SEARCH_PATH,
+            params={"user_id": int(user_id), "q": text, "top_k": limit},
+        )
+    if response.status_code != 200:
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            f"共享记忆词面检索失败（HTTP {response.status_code}）",
+            http_status=502,
+        )
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR, "共享记忆词面检索响应非 JSON", http_status=502
+        ) from exc
+    if not isinstance(body, dict) or _as_int(body.get("code")) != ErrorCode.SUCCESS:
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR, "共享记忆词面检索业务码非成功", http_status=502
+        )
+    data = body.get("data")
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR, "共享记忆词面检索响应缺少 items", http_status=502
+        )
+    from app.services import vector_store
+
+    collection_name = vector_store.global_collection_name(user_id)
+    hits: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        memory_id = _as_int(item.get("memory_id"))
+        content = item.get("content")
+        if memory_id is None or memory_id <= 0 or not isinstance(content, str):
+            continue
+        hit: dict[str, Any] = {
+            "chroma_id": None,
+            "memory_type": "global_memory",
+            "source_id": memory_id,
+            "agent_id": None,
+            "collection_name": collection_name,
+            "distance": None,
+            "content": content,
+            "memory": None,
+            "authority": "java",
+            "memory_version": _as_int(item.get("version")) or 0,
+            "valid_until": item.get("valid_until"),
+            "category": item.get("category"),
+            "retrieval": "fts",
+            "fts_score": float(item.get("score") or 0.0),
+            "fts_rank": _as_int(item.get("rank")) or 0,
+        }
+        if item.get("utility_score") is not None:
+            hit["utility_score"] = item.get("utility_score")
+        hits.append(hit)
+    return hits
+
+
+def _hybrid_mode() -> str:
+    mode = str(getattr(settings, "memory_hybrid_mode", "shadow") or "shadow").lower()
+    if mode not in ("off", "shadow", "enforce"):
+        mode = "shadow"
+    # LA-15 自动降级：Java 作业写入的运行时覆盖为 shadow 时，enforce 立即按 shadow 行为（注入基线）
+    if mode == "enforce":
+        try:
+            if learning.get_runtime_override().get("hybrid_mode") == "shadow":
+                return "shadow"
+        except Exception:  # noqa: BLE001 - 覆盖读取失败不影响原配置
+            pass
+    return mode
+
+
+def _relations_route_enabled() -> bool:
+    """LA-13 可选图谱第 3 路开关（默认 off → 零调用零行为变化）。"""
+    return bool(getattr(settings, "memory_relations_enabled", False))
+
+
+async def _expand_relation_hits(
+    *,
+    user_id: int,
+    agent_id: int,
+    scope: str,
+    seed_hits: Sequence[Mapping[str, Any]],
+    top_k: int,
+) -> list[dict[str, Any]]:
+    """LA-13：经 Java ``memory-relations/expand`` 做 1 跳扩展并组装为检索 hit。
+
+    - 只把向量/FTS 已命中的记忆 ID 作为种子；Python 不直连 ``memory_relations``；
+    - 私有候选回读 ``agent_memories`` 当前行；共享候选经 Java 权威回读取正文；
+    - 失败一律显式上抛，由混合流水线降级并记录诊断（不得伪装成完整结果）。
+    """
+    from app.services.java_callback import get_java_callback_client  # noqa: WPS433
+
+    seed_items: list[dict[str, Any]] = []
+    seed_keys: set[tuple[str, int]] = set()
+    for hit in seed_hits:
+        memory_type = str(hit.get("memory_type") or "")
+        source_id = _as_int(hit.get("source_id"))
+        if memory_type not in ("agent_memory", "global_memory") or source_id is None or source_id <= 0:
+            continue
+        key = (memory_type, source_id)
+        if key in seed_keys:
+            continue
+        seed_keys.add(key)
+        seed_items.append({"memory_type": memory_type, "memory_id": source_id})
+    if not seed_items:
+        return []
+    limit = max(1, min(int(top_k or 0) or 1, HYBRID_CANDIDATE_TOP_K))
+    response = await get_java_callback_client().expand_memory_relations(
+        {
+            "user_id": int(user_id),
+            "agent_id": int(agent_id),
+            "seeds": seed_items[:HYBRID_CANDIDATE_TOP_K],
+            "memory_type_filter": "agent_memory" if scope == "agent" else "global_memory",
+            "top_k": limit,
+        }
+    )
+    data = (response or {}).get("data") if isinstance(response, Mapping) else None
+    if not isinstance(data, Mapping):
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "记忆关系扩展响应缺失 data", http_status=502)
+    if data.get("disabled"):
+        return []
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list):
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "记忆关系扩展响应缺少 candidates", http_status=502)
+
+    parsed_candidates: list[tuple[str, int, float]] = []
+    for entry in candidates:
+        if not isinstance(entry, Mapping):
+            continue
+        memory_type = str(entry.get("memory_type") or "")
+        memory_id = _as_int(entry.get("memory_id"))
+        if memory_type not in ("agent_memory", "global_memory") or memory_id is None or memory_id <= 0:
+            continue
+        expected_type = "agent_memory" if scope == "agent" else "global_memory"
+        if memory_type != expected_type:
+            continue
+        if (memory_type, memory_id) in seed_keys:
+            continue
+        try:
+            score = float(entry.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        parsed_candidates.append((memory_type, memory_id, score))
+    if not parsed_candidates:
+        return []
+
+    hits: list[dict[str, Any]] = []
+    if scope == "agent":
+        ids = [memory_id for _, memory_id, _ in parsed_candidates][: limit]
+        params: dict[str, Any] = {
+            "user_id": int(user_id),
+            "agent_id": int(agent_id),
+            "now": _now_str(),
+        }
+        placeholders: list[str] = []
+        for idx, memory_id in enumerate(ids):
+            name = f"rel_id_{idx}"
+            params[name] = int(memory_id)
+            placeholders.append(f":{name}")
+        rows = await _afetch_all(
+            "SELECT id, user_id, agent_id, workspace_id, category, content, source, vector_id, "
+            "expiry_type, is_deleted, version, confidence, verified, valid_until, acl, "
+            "created_at, updated_at, utility_score FROM agent_memories "
+            "WHERE user_id = :user_id AND agent_id = :agent_id AND is_deleted = 0 "
+            "AND (valid_until IS NULL OR valid_until > :now) "
+            f"AND id IN ({', '.join(placeholders)})",
+            params,
+        )
+        by_id = {int(row.get("id") or 0): row for row in rows}
+        for _, memory_id, score in parsed_candidates:
+            row = by_id.get(memory_id)
+            if not row:
+                continue
+            hits.append(
+                {
+                    "chroma_id": row.get("vector_id"),
+                    "memory_type": "agent_memory",
+                    "source_id": memory_id,
+                    "agent_id": int(agent_id),
+                    "collection_name": "",
+                    "distance": None,
+                    "content": str(row.get("content") or ""),
+                    "memory": get_agent_memory_row(row),
+                    "retrieval": "relations",
+                    "relation_score": score,
+                }
+            )
+            if len(hits) >= limit:
+                break
+        return hits
+
+    ids = [memory_id for _, memory_id, _ in parsed_candidates][: limit]
+    resolved = await _resolve_global_memories_authority(user_id, ids)
+    from app.services import vector_store  # noqa: WPS433
+
+    collection_name = vector_store.global_collection_name(user_id)
+    for _, memory_id, score in parsed_candidates:
+        item = resolved.get(memory_id)
+        if not item:
+            continue
+        hits.append(
+            {
+                "chroma_id": None,
+                "memory_type": "global_memory",
+                "source_id": memory_id,
+                "agent_id": None,
+                "collection_name": collection_name,
+                "distance": None,
+                "content": str(item.get("content") or ""),
+                "memory": None,
+                "authority": "java",
+                "memory_version": _as_int(item.get("version")) or 0,
+                "valid_until": item.get("valid_until"),
+                "category": item.get("category"),
+                "retrieval": "relations",
+                "relation_score": score,
+            }
+        )
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _fuse_and_rank_hybrid(
+    vector_hits: Sequence[Mapping[str, Any]],
+    fts_hits: Sequence[Mapping[str, Any]],
+    *,
+    top_k: int,
+    lambda_util: float,
+    relation_hits: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """RRF 融合候选，再叠加效用因子排序（§6.4）。
+
+    LA-13：``relation_hits`` 非空时作为第 3 路（权重 ``memory_relations_route_weight``，
+    默认 0.5）参与同一 RRF；为空时输出与两路完全一致。
+    """
+    routes: dict[str, list[Mapping[str, Any]]] = {
+        "vector": list(vector_hits),
+        "fts": list(fts_hits),
+    }
+    weights = dict(HYBRID_RRF_WEIGHTS)
+    if relation_hits:
+        routes["relations"] = list(relation_hits)
+        try:
+            raw_weight = float(getattr(settings, "memory_relations_route_weight", 0.5))
+        except (TypeError, ValueError):
+            raw_weight = 0.5
+        weights["relations"] = max(0.0, min(1.0, raw_weight if raw_weight > 0 else 0.5))
+    fused = learning_rules.rrf_fuse(
+        routes,
+        k=HYBRID_RRF_K,
+        weights=weights,
+        key_fn=_hybrid_hit_key,
+    )
+    if not fused:
+        return []
+    fts_by_key = {_hybrid_hit_key(hit): hit for hit in fts_hits}
+    vector_by_key = {_hybrid_hit_key(hit): hit for hit in vector_hits}
+    relation_by_key = {_hybrid_hit_key(hit): hit for hit in relation_hits}
+    max_score = max(float(entry["rrf_score"]) for entry in fused) or 1.0
+    candidates: list[dict[str, Any]] = []
+    for entry in fused:
+        key = str(entry["key"])
+        base = dict(entry["item"]) if isinstance(entry["item"], Mapping) else {}
+        # 合并各路元数据：缺失字段补齐（正文仍以向量/Java 权威值为先）
+        for source_hit in (
+            fts_by_key.get(key),
+            vector_by_key.get(key),
+            relation_by_key.get(key),
+        ):
+            if not source_hit:
+                continue
+            for field, value in source_hit.items():
+                if base.get(field) is None and value is not None:
+                    base[field] = value
+        base["rrf_score"] = float(entry["rrf_score"])
+        base["ranks"] = dict(entry["ranks"])
+        base["sources"] = list(entry["sources"])
+        base["retrieval"] = "hybrid"
+        base["relevance"] = max(0.0, min(1.0, float(entry["rrf_score"]) / max_score))
+        candidates.append(base)
+    ranked = learning_rules.rank_candidates(candidates, lambda_util=lambda_util)
+    return ranked[: max(1, int(top_k))]
+
+
+async def _run_agent_hybrid_pipeline(
+    user_id: int,
+    agent_id: int,
+    query: str,
+    *,
+    top_k: int,
+    ranking_variant: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    vector_error: Optional[Exception] = None
+    fts_error: Optional[Exception] = None
+    vector_hits: list[Mapping[str, Any]] = []
+    fts_hits: list[Mapping[str, Any]] = []
+    try:
+        vector_hits = list(
+            await search_agent_memories(
+                user_id,
+                agent_id,
+                query,
+                top_k=max(HYBRID_CANDIDATE_TOP_K, top_k),
+                ranking_variant=ranking_variant,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - 混合层降级必须可观测
+        vector_error = exc
+    try:
+        fts_hits = await _search_agent_memories_fts(
+            user_id, agent_id, query, top_k=HYBRID_CANDIDATE_TOP_K
+        )
+    except Exception as exc:  # noqa: BLE001
+        fts_error = exc
+    if vector_error is not None and fts_error is not None:
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            "混合检索不可用（向量与 FTS 两路均失败）",
+            http_status=500,
+        ) from vector_error
+    degraded: Optional[str] = None
+    if vector_error is not None:
+        degraded = "vector_unavailable"
+    elif fts_error is not None:
+        degraded = "fts_unavailable"
+    if degraded:
+        logger.warning(
+            "记忆混合检索降级：agent_id=%s degraded=%s vector_count=%s fts_count=%s error=%s",
+            agent_id,
+            degraded,
+            len(vector_hits),
+            len(fts_hits),
+            type(fts_error or vector_error).__name__,
+        )
+    relation_hits: list[Mapping[str, Any]] = []
+    relation_degraded: Optional[str] = None
+    if _relations_route_enabled():
+        try:
+            relation_hits = list(
+                await _expand_relation_hits(
+                    user_id=user_id,
+                    agent_id=agent_id,
+                    scope="agent",
+                    seed_hits=[*vector_hits, *fts_hits],
+                    top_k=int(getattr(settings, "memory_relations_top_k", 20) or 20),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 第 3 路失败只降级该路，不影响两路主结果
+            relation_degraded = "relations_unavailable"
+            logger.warning(
+                "记忆关系扩展降级（agent）：agent_id=%s error=%s",
+                agent_id,
+                type(exc).__name__,
+            )
+    hits = _fuse_and_rank_hybrid(
+        vector_hits,
+        fts_hits,
+        top_k=top_k,
+        lambda_util=float(getattr(settings, "memory_utility_lambda", 0.25)),
+        relation_hits=relation_hits,
+    )
+    if hits and any(h.get("memory_type") == "agent_memory" for h in hits):
+        await _attach_agent_utility_scores(user_id, agent_id, hits)
+        hits = learning_rules.rank_candidates(
+            hits,
+            lambda_util=float(getattr(settings, "memory_utility_lambda", 0.25)),
+        )[: max(1, int(top_k))]
+    diagnostic = {
+        "mode": _hybrid_mode(),
+        "scope": "agent",
+        "degraded": degraded,
+        "vector_count": len(vector_hits),
+        "fts_count": len(fts_hits),
+        "relations_count": len(relation_hits),
+        "relation_degraded": relation_degraded,
+    }
+    return hits, diagnostic
+
+
+async def search_agent_memories_hybrid(
+    user_id: int,
+    agent_id: int,
+    query: str,
+    memory_types: Sequence[str] = ("agent_memory",),
+    top_k: int = 5,
+    ranking_variant: str = "baseline",
+) -> list[dict[str, Any]]:
+    """私有长期记忆混合检索（LA-2 / LA-07）。
+
+    - ``memory_fts_enabled=false`` 或 ``memory_hybrid_mode=off`` → 纯向量（旧行为）；
+    - ``shadow``：计算混合排序用于诊断，但**注入仍返回向量基线**（不改注入内容）；
+    - ``enforce``：返回 RRF + 效用重排结果；
+    - 任一路不可用 → ``degraded`` 枚举 + 只用另一路；两路皆不可用 → 抛错。
+    """
+    if not bool(getattr(settings, "memory_fts_enabled", False)):
+        return await search_agent_memories(
+            user_id, agent_id, query, memory_types, top_k, ranking_variant
+        )
+    mode = _hybrid_mode()
+    if mode == "off":
+        _set_hybrid_diagnostic(mode="off", scope="agent", degraded=None)
+        return await search_agent_memories(
+            user_id, agent_id, query, memory_types, top_k, ranking_variant
+        )
+    if mode == "shadow":
+        baseline = await search_agent_memories(
+            user_id, agent_id, query, memory_types, top_k, ranking_variant
+        )
+        try:
+            hybrid_hits, diagnostic = await _run_agent_hybrid_pipeline(
+                user_id,
+                agent_id,
+                query,
+                top_k=top_k,
+                ranking_variant=ranking_variant,
+            )
+            diagnostic.update(
+                mode="shadow",
+                injected="vector_baseline",
+                order_changed=[h.get("source_id") for h in baseline]
+                != [h.get("source_id") for h in hybrid_hits],
+            )
+            _set_hybrid_diagnostic(**diagnostic)
+            logger.info(
+                "记忆混合检索影子对比：agent_id=%s degraded=%s vector=%s fts=%s injected=baseline order_changed=%s",
+                agent_id,
+                diagnostic.get("degraded"),
+                diagnostic.get("vector_count"),
+                diagnostic.get("fts_count"),
+                diagnostic.get("order_changed"),
+            )
+        except Exception as exc:  # noqa: BLE001 - shadow 失败不影响基线注入
+            _set_hybrid_diagnostic(
+                mode="shadow", scope="agent", degraded="shadow_failed",
+                error_class=type(exc).__name__,
+            )
+            logger.warning(
+                "记忆混合检索影子对比失败（不影响基线注入）：agent_id=%s error=%s",
+                agent_id,
+                type(exc).__name__,
+            )
+        return baseline
+    hits, diagnostic = await _run_agent_hybrid_pipeline(
+        user_id,
+        agent_id,
+        query,
+        top_k=top_k,
+        ranking_variant=ranking_variant,
+    )
+    _set_hybrid_diagnostic(**diagnostic)
+    return hits
+
+
+async def _run_global_hybrid_pipeline(
+    user_id: int,
+    query: str,
+    *,
+    top_k: int,
+    ranking_variant: str,
+    agent_id: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    vector_error: Optional[Exception] = None
+    fts_error: Optional[Exception] = None
+    vector_hits: list[Mapping[str, Any]] = []
+    fts_hits: list[Mapping[str, Any]] = []
+    try:
+        vector_hits = list(
+            await search_global_memories(
+                user_id,
+                query,
+                top_k=max(HYBRID_CANDIDATE_TOP_K, top_k),
+                ranking_variant=ranking_variant,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        vector_error = exc
+    try:
+        fts_hits = await _search_global_memories_fts(
+            user_id, query, top_k=HYBRID_CANDIDATE_TOP_K
+        )
+    except Exception as exc:  # noqa: BLE001
+        fts_error = exc
+    if vector_error is not None and fts_error is not None:
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            "共享记忆混合检索不可用（向量与 FTS 两路均失败）",
+            http_status=500,
+        ) from vector_error
+    degraded: Optional[str] = None
+    if vector_error is not None:
+        degraded = "vector_unavailable"
+    elif fts_error is not None:
+        degraded = "fts_unavailable"
+    if degraded:
+        logger.warning(
+            "共享记忆混合检索降级：user_id=%s degraded=%s vector_count=%s fts_count=%s error=%s",
+            user_id,
+            degraded,
+            len(vector_hits),
+            len(fts_hits),
+            type(fts_error or vector_error).__name__,
+        )
+    relation_hits: list[Mapping[str, Any]] = []
+    relation_degraded: Optional[str] = None
+    if _relations_route_enabled() and agent_id is not None and int(agent_id) > 0:
+        try:
+            relation_hits = list(
+                await _expand_relation_hits(
+                    user_id=user_id,
+                    agent_id=int(agent_id),
+                    scope="global",
+                    seed_hits=[*vector_hits, *fts_hits],
+                    top_k=int(getattr(settings, "memory_relations_top_k", 20) or 20),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 第 3 路失败只降级该路
+            relation_degraded = "relations_unavailable"
+            logger.warning(
+                "记忆关系扩展降级（global）：user_id=%s error=%s",
+                user_id,
+                type(exc).__name__,
+            )
+    hits = _fuse_and_rank_hybrid(
+        vector_hits,
+        fts_hits,
+        top_k=top_k,
+        lambda_util=float(getattr(settings, "memory_utility_lambda", 0.25)),
+        relation_hits=relation_hits,
+    )
+    diagnostic = {
+        "mode": _hybrid_mode(),
+        "scope": "global",
+        "degraded": degraded,
+        "vector_count": len(vector_hits),
+        "fts_count": len(fts_hits),
+        "relations_count": len(relation_hits),
+        "relation_degraded": relation_degraded,
+    }
+    return hits, diagnostic
+
+
+async def search_global_memories_hybrid(
+    user_id: int,
+    query: str,
+    top_k: int = 5,
+    ranking_variant: str = "baseline",
+    *,
+    agent_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """共享长期记忆混合检索（LA-2 / LA-07）；语义与私有版本一致。
+
+    共享正文只取 Java 权威回读（resolve/search 两路返回的 content 均为 Java 当前值），
+    FTS 路不可回退使用 Chroma 正文。
+    """
+    if not bool(getattr(settings, "memory_fts_enabled", False)):
+        return await search_global_memories(user_id, query, top_k, ranking_variant)
+    mode = _hybrid_mode()
+    if mode == "off":
+        _set_hybrid_diagnostic(mode="off", scope="global", degraded=None)
+        return await search_global_memories(user_id, query, top_k, ranking_variant)
+    if mode == "shadow":
+        baseline = await search_global_memories(
+            user_id, query, top_k, ranking_variant
+        )
+        try:
+            hybrid_hits, diagnostic = await _run_global_hybrid_pipeline(
+                user_id,
+                query,
+                top_k=top_k,
+                ranking_variant=ranking_variant,
+                agent_id=agent_id,
+            )
+            diagnostic.update(
+                mode="shadow",
+                injected="vector_baseline",
+                order_changed=[h.get("source_id") for h in baseline]
+                != [h.get("source_id") for h in hybrid_hits],
+            )
+            _set_hybrid_diagnostic(**diagnostic)
+        except Exception as exc:  # noqa: BLE001 - shadow 失败不影响基线注入
+            _set_hybrid_diagnostic(
+                mode="shadow", scope="global", degraded="shadow_failed",
+                error_class=type(exc).__name__,
+            )
+            logger.warning(
+                "共享记忆混合检索影子对比失败（不影响基线注入）：user_id=%s error=%s",
+                user_id,
+                type(exc).__name__,
+            )
+        return baseline
+    hits, diagnostic = await _run_global_hybrid_pipeline(
+        user_id,
+        query,
+        top_k=top_k,
+        ranking_variant=ranking_variant,
+        agent_id=agent_id,
+    )
+    _set_hybrid_diagnostic(**diagnostic)
+    return hits
 
 
 async def reindex_global_memories(

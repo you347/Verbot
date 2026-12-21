@@ -48,7 +48,7 @@ import hashlib
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -647,7 +647,7 @@ def compose_context(
     )
 
 
-def collect_context(
+def _collect_single_context(
     *,
     workspace_root: str | Path,
     input_text: str = "",
@@ -659,15 +659,7 @@ def collect_context(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ignore: Iterable[str] | None = None,
 ) -> ContextBundle:
-    """面向 orchestrator 的一站式入口：发现规则 → 建索引 → 组装。
-
-    这是 G-A2 hook 建议直接调用的函数（见报告 §hook 规格）。任何一步失败都
-    **只降级为 warning**（返回剩余可用内容或空 bundle），绝不阻断任务：
-    工作区不存在时 ``discover_rules`` 自行 warning、``build_index`` 抛
-    ``ValueError`` 在此被捕获。
-
-    只在 ``index.root`` 内做只读访问；不调 LLM/embedding、不读外部服务。
-    """
+    """单根收集（既有行为；任何一步失败只降级为 warning，不阻断任务）。"""
     degradation_warnings: list[str] = []
     rules: RuleBundle | None = None
     index: WorkspaceIndex | None = None
@@ -703,6 +695,123 @@ def collect_context(
     )
     bundle.warnings = _merge_warnings(degradation_warnings, bundle.warnings)
     return bundle
+
+
+def _root_identity(root: str | Path) -> str:
+    text = str(root or "").strip()
+    if not text:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(text))
+    except OSError:  # pragma: no cover - 极端路径失败按原字符串去重
+        return text
+
+
+def collect_context(
+    *,
+    workspace_root: str | Path,
+    input_text: str = "",
+    target_paths: Sequence[str | Path] = (),
+    user_rules_path: str | Path | None = None,
+    memory_snippets: Sequence[Any] = (),
+    budget_chars: int = DEFAULT_BUDGET_CHARS,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    ignore: Iterable[str] | None = None,
+    extra_roots: Sequence[str | Path] = (),
+) -> ContextBundle:
+    """面向 orchestrator 的一站式入口：发现规则 → 建索引 → 组装。
+
+    这是 G-A2 hook 建议直接调用的函数（见报告 §hook 规格）。任何一步失败都
+    **只降级为 warning**（返回剩余可用内容或空 bundle），绝不阻断任务：
+    工作区不存在时 ``discover_rules`` 自行 warning、``build_index`` 抛
+    ``ValueError`` 在此被捕获。
+
+    LA-13 多文件夹（additive）：``extra_roots`` 非空时按「主文件夹优先」逐个根只读
+    收集并合并到同一 ``ContextBundle``（共享总预算 ``budget_chars``；关联文件夹
+    条目带 ``【关联文件夹：<名称>】`` 标题与 citation 前缀；单根时不改变任何输出）。
+    只在各根内部做只读访问；不调 LLM/embedding、不读外部服务。
+    """
+    primary = _collect_single_context(
+        workspace_root=workspace_root,
+        input_text=input_text,
+        target_paths=target_paths,
+        user_rules_path=user_rules_path,
+        memory_snippets=memory_snippets,
+        budget_chars=budget_chars,
+        max_files=max_files,
+        max_file_bytes=max_file_bytes,
+        ignore=ignore,
+    )
+    seen = {_root_identity(workspace_root)}
+    roots: list[str] = []
+    for raw in extra_roots or ():
+        text = str(raw or "").strip()
+        identity = _root_identity(text)
+        if not text or not identity or identity in seen:
+            continue
+        seen.add(identity)
+        roots.append(text)
+    if not roots:
+        return primary
+
+    limit = max(1, int(budget_chars))
+    merged_text = primary.text
+    merged_citations = list(primary.citations)
+    merged_sources = list(primary.sources)
+    merged_warnings = list(primary.warnings)
+    merged_injections = list(primary.injections)
+    merged_truncated = bool(primary.truncated)
+    for index, root in enumerate(roots, start=1):
+        extra = _collect_single_context(
+            workspace_root=root,
+            input_text=input_text,
+            target_paths=(),
+            user_rules_path=None,
+            memory_snippets=(),
+            budget_chars=limit,
+            max_files=max_files,
+            max_file_bytes=max_file_bytes,
+            ignore=ignore,
+        )
+        merged_warnings.extend(extra.warnings)
+        merged_injections.extend(extra.injections)
+        if not extra.text:
+            continue
+        label = _safe_line(Path(root).name or str(root), 80) or f"root-{index}"
+        citation_prefix = f"[关联文件夹:{label}] "
+        header = f"\n\n【关联文件夹：{label}】\n"
+        remaining = limit - len(merged_text)
+        if remaining <= len(header) + 8:
+            merged_truncated = True
+            merged_warnings.append(
+                f"context: extra root omitted (budget): root={index}"
+            )
+            continue
+        candidate = header + extra.text
+        if len(candidate) <= remaining:
+            merged_text += candidate
+        else:
+            keep = remaining - len(header) - len(_TRUNC_MARK)
+            if keep > 0:
+                merged_text += header + extra.text[:keep] + _TRUNC_MARK
+            else:
+                merged_text += header[:remaining]
+            merged_truncated = True
+        for citation in extra.citations:
+            merged_citations.append(f"{citation_prefix}{citation}")
+        for source in extra.sources:
+            merged_sources.append(replace(source, citation=f"{citation_prefix}{source.citation}"))
+        if extra.truncated:
+            merged_truncated = True
+    return ContextBundle(
+        text=merged_text,
+        citations=merged_citations,
+        truncated=merged_truncated,
+        warnings=merged_warnings,
+        sources=merged_sources,
+        injections=merged_injections,
+    )
 
 
 __all__ = [

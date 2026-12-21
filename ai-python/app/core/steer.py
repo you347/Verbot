@@ -783,6 +783,14 @@ def replan_hint(task_id: int) -> bool:
     return bool(run is not None and run.replan_hint)
 
 
+def has_injected(task_id: int) -> bool:
+    """本 run 是否有插话真正注入上下文（LA-1：判定 user_correction 信号）。"""
+    run = get_run(task_id)
+    if run is None:
+        return False
+    return any(item.status == STATUS_INJECTED for item in run.items)
+
+
 def consume_replan_hint(task_id: int) -> bool:
     """读取并清除 replanHint（消费一次；未置位返回 ``False``）。"""
     run = get_run(task_id)

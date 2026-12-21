@@ -30,6 +30,8 @@ class TaskGraphState(TypedDict, total=False):
     agent_config: AgentConfig
     input_text: str
     workspace_path: str
+    #: LA-13：分组关联文件夹集合（主文件夹首位；缺省回退 [workspace_path]）。
+    workspace_paths: list[str]
     intent_result: dict[str, Any]
     plan_steps: list[dict[str, Any]]
     #: plan 模式：用户对计划的确认结果（由 ``await_confirmation`` 节点的 ``interrupt`` 续跑时写入）。
@@ -64,6 +66,11 @@ class TaskGraphState(TypedDict, total=False):
     memory_recall_context: str
     #: K2-MEMORY：实际注入的记忆条数（private/shared；供测试与排查，事件 payload 另算）。
     memory_recall_counts: dict[str, int]
+    #: LA-1：本次实际进入注入上下文的记忆 ID 列表（[{memory_type, memory_id}]；
+    #: 必须声明在 TypedDict 里，否则 LangGraph 会丢弃，终态学习反馈拿不到）。
+    memory_recall_ids: list[dict[str, Any]]
+    #: LA-1：重试次数（来自 Java tasks.retry_count，用于 retry_after_failure 判定）。
+    retry_count: int
     final_output: str
     #: token 预算（None = 不限制）。达 80% 提示一次，达 100% 停止执行。
     token_budget: Optional[int]
@@ -77,6 +84,9 @@ class TaskGraphState(TypedDict, total=False):
     error: Optional[str]
     #: AG-1：本次任务的写后校验阻断项（失败/未确认）；非空时任务不得 done。
     verification_blockers: list[dict[str, Any]]
+    #: LA-1：本次任务的**全部**写后校验结果（含 verified/blocked/skipped），
+    #: 供终态信号判断 verify_passed / verify_missing（D2：无 verify 正反馈不结算）。
+    verification_results: list[dict[str, Any]]
     # ---- M1-E（多 Agent）扩展字段：均为可选，不改变既有单 Agent 链路语义 ----
     parent_task_id: Optional[int]
     subtask_reports: list[dict[str, Any]]

@@ -434,6 +434,99 @@ class JavaCallbackClient:
             "POST", f"{CALLBACK_PREFIX}/memories", json_body=body, op="memories"
         )
 
+    async def report_learning_feedback(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """回调记忆学习反馈 → memory_feedback / global_memories 效用（LA-1）。
+
+        端点：``POST /api/v1/callback/learning/feedback``（X-Internal-Key）。
+        body：``{task_id, run_id, agent_id, signal, items:[{memory_type, memory_id, delta}]}``；
+        响应 ``data``：``{applied, rejected:[{memory_id, reason_code}]}``。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/learning/feedback",
+            json_body=body,
+            op="learning_feedback",
+            task_id=payload.get("task_id"),
+        )
+
+    async def report_memory_relations(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """回调 Reflect relations → Java memory_relations（LA-13 可选图谱）。
+
+        端点：``POST /api/v1/callback/learning/memory-relations``（X-Internal-Key）。
+        body：``{task_id, run_id, user_id, agent_id, relations:[{subject, relation, object,
+        source_memory_type, source_memory_id, confidence}]}``；
+        响应 ``data``：``{applied, skipped, disabled}``。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/learning/memory-relations",
+            json_body=body,
+            op="memory_relations",
+            task_id=payload.get("task_id"),
+        )
+
+    async def expand_memory_relations(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """查询 memory_relations 1 跳扩展候选（经 Java 读取，Python 不直连关系表）。
+
+        端点：``POST /api/v1/callback/learning/memory-relations/expand``（X-Internal-Key）。
+        body：``{user_id, agent_id, seeds:[{memory_type, memory_id}], memory_type_filter,
+        top_k}``；响应 ``data``：``{candidates:[{memory_type, memory_id, score}], disabled}``。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/learning/memory-relations/expand",
+            json_body=body,
+            op="memory_relations_expand",
+        )
+
+    async def report_reflect_proposals(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """回调 Reflect next_actions 提案 → Autonomy Inbox（LA-14）。
+
+        端点：``POST /api/v1/callback/learning/autonomy-proposals``（X-Internal-Key）。
+        body：``{task_id, run_id, user_id, agent_id, actions:[{title, description}]}``；
+        响应 ``data``：``{created, skipped, disabled, reason}``。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/learning/autonomy-proposals",
+            json_body=body,
+            op="reflect_autonomy_proposals",
+            task_id=payload.get("task_id"),
+        )
+
+    async def report_skill_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """回调技能草案 → skill_drafts(pending)（LA-3 / LA-12）。
+
+        端点：``POST /api/v1/callback/skill-drafts``（X-Internal-Key）。
+        body：``{task_id, run_id, user_id, agent_id, name, description, trigger_text,
+        workflow, constraints, required_tools, evidence_task_ids}``；
+        响应 ``data`` 为新建草案 id（或 ``{id, status}``）。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/skill-drafts",
+            json_body=body,
+            op="skill_draft",
+            task_id=payload.get("task_id"),
+        )
+
     async def report_message(
         self,
         payload: CallbackMessageRequest | dict[str, Any],

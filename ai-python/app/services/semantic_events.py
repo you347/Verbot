@@ -177,6 +177,20 @@ PYTHON_EVENT_SPECS: dict[str, EventSpec] = {
         False,
         ("private_count", "shared_count", "latency_ms", "source"),
     ),
+    # LA-1（学习与适应）：终态记忆反馈结算。payload 只含枚举与计数，
+    # 禁止记忆正文、ID 列表、内容摘要；旁路可观测、失败不阻断任务 → 非关键。
+    "memory_feedback_applied": EventSpec(
+        "memory_feedback_applied",
+        False,
+        ("signal", "private_count", "shared_count", "applied_private", "applied_shared"),
+    ),
+    # LA-2（学习与适应）：任务终态 Reflect 完成（每任务最多一次）。payload 只含
+    # 枚举/计数/布尔；旁路可观测 → 非关键。
+    "reflection_completed": EventSpec(
+        "reflection_completed",
+        False,
+        ("lessons_count", "updates_count", "skill_draft", "skipped_reason"),
+    ),
     # W3.3/W8.4：上下文压缩。payload 只有压缩前/后字符数、被替换条数与策略名，
     # **不得**带消息正文/prompt 片段/工具参数/密钥；旁路可观测、失败不阻断任务 → 非关键。
     "context_compacted": EventSpec(

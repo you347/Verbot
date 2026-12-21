@@ -209,6 +209,8 @@ class AgentConfig(BaseModel):
     memory_enabled: bool = Field(default=True, description="是否启用记忆")
     temperature: float = Field(default=0.7, description="LLM 温度")
     workspace_path: Optional[str] = Field(default=None, description="工作区路径（文件操作白名单）")
+    #: LA-13（additive）：分组关联文件夹集合（主文件夹置于首位；缺省回退 [workspace_path]）。
+    workspace_paths: Optional[list[str]] = Field(default=None, description="分组全部关联文件夹（多根白名单）")
     status: Optional[str] = Field(default=None, description="Agent 持久状态")
     # M1-A 注册表能力契约（新增可选字段，向后兼容）。
     # 说明：Java 侧 agent_configs 的 JSON 列（capability_contract/capability_tags/info_types/
@@ -303,6 +305,8 @@ class TaskExecuteRequest(BaseModel):
     )
     command_mode: CommandMode = Field(description="命令模式：plan/goal")
     workspace_path: str = Field(description="工作区路径")
+    #: LA-13（additive）：分组全部关联文件夹（主文件夹首位；缺省回退 [workspace_path]）。
+    workspace_paths: Optional[list[str]] = Field(default=None, description="分组全部关联文件夹（多根白名单）")
     #: token 预算（None = 不限制）。Java 侧 tasks.token_budget 下发；达 80% 提示，达 100% 停止。
     token_budget: Optional[int] = Field(default=None, description="任务 token 预算")
     #: 任务授权（P5/V3-P）：执行前校验未撤销且 workspace_path 一致；缺失/非法即拒绝执行。
@@ -320,6 +324,10 @@ class TaskExecuteRequest(BaseModel):
     #: Python 执行前校验父任务存在且深度 ≤2（顶层=1、子任务=2），旧请求缺省 None 行为不变。
     parent_task_id: Optional[int] = Field(
         default=None, description="父任务 ID（仅 delegate/团队子任务；None=顶层任务）"
+    )
+    #: LA-1（契约 additive）：任务重试次数（tasks.retry_count）；缺省 0 = 首次执行。
+    retry_count: Optional[int] = Field(
+        default=0, ge=0, description="任务重试次数（用于 retry_after_failure 学习信号）"
     )
 
 
@@ -377,6 +385,26 @@ class TaskInputRequest(BaseModel):
         max_length=64,
         description="会话标识（P4.5）；续写必须携带，用于复用同一 thread_id",
     )
+
+
+class TaskFeedbackRequest(BaseModel):
+    """任务显式「有用 / 没用」评价（LA-11 / D1；Java 转发，Python 应用反馈）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: int = Field(description="任务归属用户 ID")
+    agent_id: int = Field(description="任务执行 Agent ID")
+    useful: bool = Field(description="true=有用（explicit_positive）/ false=没用（explicit_negative）")
+    run_id: Optional[str] = Field(default=None, description="任务运行 ID（可选；仅用于事件语义键）")
+
+
+class LearningDecayRequest(BaseModel):
+    """效用衰减内部作业请求（LA-15；默认按 1 天与 1000 行批量）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    min_days: float = Field(default=1.0, ge=0.0, description="距上次更新至少多少天才衰减")
+    max_rows: int = Field(default=1000, ge=1, le=10000, description="单次最多处理行数")
 
 
 class TaskPlanStepItem(BaseModel):

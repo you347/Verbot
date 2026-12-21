@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional, Sequence
 
 PROMPT_ID = "react_system"
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 
 REPLY_FORMAT_RULE = (
     "\n\n【回复格式】\n"
@@ -114,13 +114,37 @@ def _field(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
-def render_workspace_block(workspace_path: str) -> str:
-    return (
-        f"\n\n【当前工作区】\n"
-        f"你已被授权访问以下工作目录，所有文件操作（读取、写入、搜索）"
-        f"都应在此目录下进行，无需再询问用户路径：\n"
-        f"{workspace_path}"
-    )
+def _workspace_roots(
+    workspace_path: str, workspace_paths: Optional[Sequence[str]] = None
+) -> list[str]:
+    """主文件夹首位、去重后的工作区根列表（LA-13 多文件夹）。"""
+    roots: list[str] = []
+    for raw in (workspace_path, *(workspace_paths or ())):
+        text = str(raw or "").strip()
+        if text and text not in roots:
+            roots.append(text)
+    return roots
+
+
+def render_workspace_block(
+    workspace_path: str, workspace_paths: Optional[Sequence[str]] = None
+) -> str:
+    roots = _workspace_roots(workspace_path, workspace_paths)
+    if len(roots) <= 1:
+        return (
+            f"\n\n【当前工作区】\n"
+            f"你已被授权访问以下工作目录，所有文件操作（读取、写入、搜索）"
+            f"都应在此目录下进行，无需再询问用户路径：\n"
+            f"{workspace_path}"
+        )
+    lines = [
+        "\n\n【当前工作区】",
+        "你已被授权访问以下工作目录，所有文件操作（读取、写入、搜索）都应在这些目录下进行，无需再询问用户路径：",
+        f"- 主文件夹（产物未显式指定路径时优先写入）：{roots[0]}",
+    ]
+    for extra in roots[1:]:
+        lines.append(f"- 关联文件夹（可读取参考资料，同样可读写）：{extra}")
+    return "\n".join(lines)
 
 
 def render_confirmed_plan_block(
@@ -216,6 +240,7 @@ def render_react_system_prompt(
     *,
     agent_system_prompt: str = "",
     workspace_path: str = "",
+    workspace_paths: Optional[Sequence[str]] = None,
     memory_context: str = "",
     command_mode: str = "",
     plan_steps: Optional[Sequence[Mapping[str, Any]]] = None,
@@ -235,8 +260,8 @@ def render_react_system_prompt(
     if agent_system_prompt:
         system_parts.append(agent_system_prompt)
     system_parts.append(REPLY_FORMAT_RULE)
-    if workspace_path:
-        system_parts.append(render_workspace_block(workspace_path))
+    if _workspace_roots(workspace_path, workspace_paths):
+        system_parts.append(render_workspace_block(workspace_path, workspace_paths))
         system_parts.append(WORKSPACE_DISCIPLINE_RULE)
 
     if memory_context:

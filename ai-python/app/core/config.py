@@ -569,6 +569,37 @@ class Settings(BaseSettings):
     memory_recall_shared_top_k: int = 3
     memory_recall_max_chars: int = 1500
 
+    # ---------- 学习与适应（LA-1 ~ LA-3；docs/06-learning-adaptation-design.md） ----------
+    # 【默认全部关闭/shadow】D-LA-08：与 capability-status.md 约定一致；不纳入演示基线。
+    # 终态信号采集与效用回写总开关；关闭时零调用零事件。
+    learning_feedback_enabled: bool = False
+    # 效用重排模式：off | shadow | enforce；仅 learning_feedback_enabled 且召回开启时有效。
+    memory_utility_rerank_mode: Literal["off", "shadow", "enforce"] = "shadow"
+    # 重排强度 λ_util（§6.2 初始值 0.25）。
+    memory_utility_lambda: float = 0.25
+    # 分桶灰度比例：sha256(str(task_id)) % 100 < percent 的任务分配 utility 变体（默认 100）。
+    memory_utility_rollout_percent: int = 100
+    # 信号权重覆盖（JSON 对象，如 {"task_failed": -0.04}；仅接受 |δ| ≤ 0.3）。
+    learning_signal_delta_overrides: str = ""
+    # 混合检索开关（LA-2 / LA-07）：关闭时沿用纯向量基线。
+    memory_fts_enabled: bool = False
+    memory_hybrid_mode: Literal["off", "shadow", "enforce"] = "shadow"
+    # LA-13（可选图谱，默认 off）：memory_relations 1 跳扩展作为 RRF 第 3 路（w_rel=0.5）
+    memory_relations_enabled: bool = False
+    memory_relations_route_weight: float = 0.5
+    memory_relations_top_k: int = 20
+    # 终态 Reflect（LA-2 / LA-08）：每任务最多 1 次额外 LLM 调用。
+    reflection_enabled: bool = False
+    reflection_max_lessons: int = 3
+    reflection_daily_cap: int = 200
+    # LA-14：Reflect next_actions → Autonomy Inbox 提案（默认 off；另受 Java 开关与 agent_policies 约束）
+    reflection_autonomy_proposals_enabled: bool = False
+    reflection_autonomy_proposal_max_actions: int = 3
+    # 技能草案产出与审核流（LA-3 / LA-12）。
+    skill_draft_enabled: bool = False
+    # 指标聚合端点与采集器（LA-2 / LA-10）。
+    eval_metrics_enabled: bool = False
+
     # ---------------- 操作许可（高风险工具单步确认） ----------------
     # 【默认开启】shell_exec / code_exec 能在真机执行任意命令，
     #   没有事前确认等于把 rm -rf 的权限直接交给模型。
@@ -763,6 +794,32 @@ class Settings(BaseSettings):
         """解析 jwt_algorithms，兼容逗号与分号分隔。"""
         raw = self.jwt_algorithms.replace(";", ",")
         return [a.strip() for a in raw.split(",") if a.strip()]
+
+    @property
+    def learning_signal_delta_override_map(self) -> dict[str, float]:
+        """解析学习信号权重覆盖 JSON；非法/非数值项静默忽略（回退常量表）。"""
+        raw = (self.learning_signal_delta_overrides or "").strip()
+        if not raw:
+            return {}
+        try:
+            import json
+
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        overrides: dict[str, float] = {}
+        for key, value in parsed.items():
+            if isinstance(value, bool):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if abs(number) <= 0.3:
+                overrides[str(key)] = number
+        return overrides
 
     @property
     def file_type_blocklist_set(self) -> frozenset[str]:

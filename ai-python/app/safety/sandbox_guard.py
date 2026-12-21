@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 from functools import lru_cache
 from pathlib import Path
@@ -145,6 +146,17 @@ def normalize_agent_path(path: str | Path, workspace_path: Optional[str] = None)
         suffix = normalized[len("/output"):].lstrip("/")
         root = settings.sandbox_output_path
         return str(root / suffix) if suffix else str(root)
+    # LA-13：相对路径优先落到主文件夹（未显式指定路径的产物默认根 = 主文件夹）；
+    # Windows 盘符/UNC/Unix 绝对路径保持原样，由 resolve_safe_path 校验多根白名单。
+    if workspace_path:
+        is_abs = (
+            os.path.isabs(raw)
+            or normalized.startswith("/")
+            or bool(re.match(r"^[A-Za-z]:[\\/]", raw))
+            or raw.startswith("\\\\")
+        )
+        if not is_abs:
+            return str(Path(workspace_path).expanduser() / raw)
     return raw
 
 
@@ -168,7 +180,12 @@ def current_task_temp_root(base_temp_root: Path) -> Path:
 
 @lru_cache(maxsize=64)
 def _cached_roots(
-    output_dir: str, temp_dirname: str, temp_base: str, workspace: str, temp_scope: str
+    output_dir: str,
+    temp_dirname: str,
+    temp_base: str,
+    workspace: str,
+    temp_scope: str,
+    extra_workspaces: str = "",
 ) -> tuple[Path, ...]:
     """按配置值缓存已解析的白名单根。
 
@@ -180,7 +197,16 @@ def _cached_roots(
         output = (AI_PYTHON_DIR / output).resolve()
     roots: list[Path] = [output]
     if workspace:
-        roots.append(Path(workspace).expanduser().resolve(strict=False))
+        primary = Path(workspace).expanduser().resolve(strict=False)
+        if primary not in roots:
+            roots.append(primary)
+    # LA-13：分组关联文件夹（多根白名单，均允许读写）
+    for raw_extra in extra_workspaces.split("\n") if extra_workspaces else []:
+        if not raw_extra.strip():
+            continue
+        extra = Path(raw_extra).expanduser().resolve(strict=False)
+        if extra not in roots:
+            roots.append(extra)
     base_temp_root = (Path(temp_base) / temp_dirname).resolve()
     if temp_scope:
         temp_root = (base_temp_root / temp_scope).resolve(strict=False)
@@ -191,17 +217,34 @@ def _cached_roots(
     return tuple(roots)
 
 
-def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
+def default_allowed_roots(
+    workspace_path: Optional[str] = None,
+    workspace_paths: Optional[Iterable[str]] = None,
+) -> list[Path]:
     """返回默认允许读写的根目录列表（doc/安全沙箱设计.md §3.1「三处根，不多不少」）。
 
     - 根 #3 产出落盘目录：``settings.sandbox_output_path``
     - 根 #1 Agent 工作区：``workspace_path``（``agent_configs.workspace_path``）
     - 根 #2 临时目录：``settings.sandbox_temp_path``（``%TEMP%/verbot/``，P1 补齐）
+    - LA-13：``workspace_paths`` 中的附加文件夹（主文件夹之外的关联文件夹，均允许读写）
 
     说明：本函数【只返回路径】，不创建目录（安全策略：创建时机由实际写入方决定，
     且只允许创建 ``sandbox_temp_path`` 自身及其子目录，见 file_write）。
     已解析根按配置值缓存，避免检索类工具逐文件重复 resolve。
     """
+    raw_extras: list[str] = []
+    seen: set[str] = set()
+    if workspace_path:
+        seen.add(os.path.normcase(str(Path(workspace_path).expanduser().resolve(strict=False))))
+    for raw in workspace_paths or ():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        resolved = str(Path(raw).expanduser().resolve(strict=False))
+        key = os.path.normcase(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        raw_extras.append(resolved)
     base_temp_root = (Path(tempfile.gettempdir()) / str(settings.sandbox_temp_dirname)).resolve()
     scoped_temp_root = current_task_temp_root(base_temp_root)
     try:
@@ -217,6 +260,7 @@ def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
             tempfile.gettempdir(),
             str(workspace_path or ""),
             temp_scope,
+            "\n".join(raw_extras),
         )
     )
 
@@ -285,6 +329,7 @@ def resolve_safe_path(
     path: str | Path,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[Iterable[str]] = None,
     extra_roots: Optional[Iterable[Path]] = None,
     must_exist: bool = False,
 ) -> Path:
@@ -292,7 +337,8 @@ def resolve_safe_path(
 
     Args:
         path: 待校验路径（可含相对段）。
-        workspace_path: 该 Agent 的工作区路径，作为额外白名单根。
+        workspace_path: 该 Agent 的主工作区路径，作为额外白名单根。
+        workspace_paths: LA-13 分组关联文件夹集合（多根白名单）。
         extra_roots: 额外的白名单根目录。
         must_exist: 为真时要求路径已存在。
 
@@ -302,7 +348,7 @@ def resolve_safe_path(
     Raises:
         PathNotAllowedError: 路径不在白名单内（含越界与路径穿越）。
     """
-    roots = default_allowed_roots(workspace_path)
+    roots = default_allowed_roots(workspace_path, workspace_paths=workspace_paths)
     if extra_roots:
         roots.extend(Path(r).expanduser().resolve(strict=False) for r in extra_roots)
 

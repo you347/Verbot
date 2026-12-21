@@ -302,6 +302,20 @@ def read_request_document(path: Path) -> Optional[dict[str, Any]]:
     workspace = payload.get("workspace_path")
     if workspace is not None and not isinstance(workspace, (str, os.PathLike)):
         return None
+    # LA-13：关联文件夹只读挂载列表（可选，最多 8 项字符串路径）
+    extra_workspaces = payload.get("extra_workspace_paths")
+    if extra_workspaces is not None:
+        if not isinstance(extra_workspaces, (list, tuple)) or len(extra_workspaces) > 8:
+            return None
+        for entry in extra_workspaces:
+            if not isinstance(entry, (str, os.PathLike)):
+                return None
+            try:
+                text = os.fspath(entry)
+            except TypeError:
+                return None
+            if not isinstance(text, str) or not text.strip():
+                return None
     return document
 
 

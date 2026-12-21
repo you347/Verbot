@@ -36,6 +36,7 @@ from app.office.docx_io import DOCX_EXTENSION, read_docx, write_docx
 from app.office.errors import OfficeError
 from app.office.xlsx_io import XLSX_EXTENSION, read_xlsx, write_xlsx
 from app.safety.sandbox_guard import (
+    normalize_agent_path,
     PathNotAllowedError,
     assert_file_size_allowed,
     assert_file_type_allowed,
@@ -205,10 +206,11 @@ def _resolve_workspace_file(
     path: Any,
     workspace_path: Optional[str],
     *,
+    workspace_paths: Optional[list[str]] = None,
     must_exist: bool,
     allowed_exts: frozenset[str],
 ) -> Path:
-    """解析并收窄到工作区内的指定扩展名路径。
+    """解析并收窄到工作区（含 LA-13 关联文件夹）内的指定扩展名路径。
 
     Raises:
         ApiError: path 非法（400）或读取目标不存在（404）。
@@ -221,8 +223,20 @@ def _resolve_workspace_file(
     _reject_dotdot(raw)
 
     root = _workspace_root(workspace_path)
-    resolved = resolve_safe_path(raw, workspace_path=str(root), must_exist=must_exist)
-    if not is_path_allowed(resolved, [root]):
+    extra_roots: list[Path] = []
+    for extra in workspace_paths or []:
+        if isinstance(extra, str) and extra.strip():
+            candidate = Path(extra).expanduser().resolve(strict=False)
+            if candidate not in extra_roots and candidate != root.resolve(strict=False):
+                extra_roots.append(candidate)
+    normalized = normalize_agent_path(raw, str(root))
+    resolved = resolve_safe_path(
+        normalized,
+        workspace_path=str(root),
+        workspace_paths=workspace_paths,
+        must_exist=must_exist,
+    )
+    if not is_path_allowed(resolved, [root, *extra_roots]):
         logger.warning("office 工具拒绝工作区外路径：%s", raw)
         raise PathNotAllowedError(raw)
 
@@ -294,6 +308,7 @@ async def office_docx_write(
     overwrite: bool = True,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """按结构化 blocks 生成 .docx（标题/段落/列表/表格），写后回读校验。"""
@@ -305,6 +320,7 @@ async def office_docx_write(
         target = _resolve_workspace_file(
             path,
             workspace_path,
+            workspace_paths=workspace_paths,
             must_exist=False,
             allowed_exts=frozenset({DOCX_EXTENSION}),
         )
@@ -354,6 +370,7 @@ async def office_xlsx_write(
     overwrite: bool = True,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """按 sheets 生成 .xlsx（多 sheet/表头/数字/字符串/公式原样），写后回读校验。"""
@@ -365,6 +382,7 @@ async def office_xlsx_write(
         target = _resolve_workspace_file(
             path,
             workspace_path,
+            workspace_paths=workspace_paths,
             must_exist=False,
             allowed_exts=frozenset({XLSX_EXTENSION}),
         )
@@ -410,6 +428,7 @@ async def office_read(
     path: str,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[list[str]] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
     """读取工作区内 .docx（段落/表格）或 .xlsx（单元格），按上限截断并标注。"""
@@ -421,6 +440,7 @@ async def office_read(
         target = _resolve_workspace_file(
             path,
             workspace_path,
+            workspace_paths=workspace_paths,
             must_exist=True,
             allowed_exts=_OFFICE_EXTENSIONS,
         )

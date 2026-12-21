@@ -35,7 +35,7 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from app.core import orchestrator, recovery
+from app.core import learning, orchestrator, recovery
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, InternalResponse
 from app.schemas.internal import (
@@ -45,6 +45,7 @@ from app.schemas.internal import (
     DayMindChangesRequest,
     DeadReplayRequest,
     DecomposeTaskRequest,
+    LearningDecayRequest,
     MemoryReindexRequest,
     MemorySearchRequest,
     MandateRevokedRequest,
@@ -53,6 +54,7 @@ from app.schemas.internal import (
     SupervisorTaskRequest,
     TaskClarifyRequest,
     TaskExecuteRequest,
+    TaskFeedbackRequest,
     TaskInputRequest,
     TaskPermissionRequest,
     TaskPlanDecisionRequest,
@@ -335,6 +337,38 @@ async def submit_task_input(
         content=payload.content,
         input_type=payload.input_type,
         session_id=payload.session_id,
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# LA-11 / D1 显式「有用 / 没用」评价（Java 鉴权后转发）
+# ---------------------------------------------------------------------------
+
+
+@task_router.post(
+    "/tasks/{task_id}/feedback",
+    response_model=InternalResponse,
+    summary="任务显式有用/没用评价（LA-11 / D1）",
+)
+async def submit_task_feedback(
+    payload: TaskFeedbackRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """读取任务召回映射并应用 explicit_positive / explicit_negative（同任务幂等）。"""
+    logger.info(
+        "收到任务显式评价：task_id=%s user_id=%s agent_id=%s useful=%s",
+        task_id,
+        payload.user_id,
+        payload.agent_id,
+        payload.useful,
+    )
+    data = await learning.apply_explicit_feedback(
+        task_id=int(task_id),
+        user_id=int(payload.user_id),
+        agent_id=int(payload.agent_id),
+        useful=bool(payload.useful),
+        run_id=str(payload.run_id or ""),
     )
     return InternalResponse(data=data)
 
@@ -1292,6 +1326,50 @@ async def compact_session_context(
         result.after_tokens,
     )
     return InternalResponse(data={**result.to_payload(), "summary": result.summary})
+
+
+# ---------------------------------------------------------------------------
+# LA-15 学习适应运维：效用衰减作业 + 运行时状态（Java 定时作业 / 运维调用）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/internal/learning/decay",
+    response_model=InternalResponse,
+    summary="私有记忆效用衰减作业（LA-15）",
+)
+async def learning_decay(payload: Optional[LearningDecayRequest] = None) -> InternalResponse:
+    """对 agent_memories 应用 90 天半衰期衰减（写权归 Python；共享记忆由 Java 作业处理）。"""
+    request = payload if payload is not None else LearningDecayRequest()
+    data = await learning.decay_private_utilities(
+        min_days=float(request.min_days),
+        max_rows=int(request.max_rows),
+    )
+    logger.info(
+        "私有记忆效用衰减作业完成：scanned=%s updated=%s skipped=%s",
+        data.get("scanned"),
+        data.get("updated"),
+        data.get("skipped"),
+    )
+    return InternalResponse(data=data)
+
+
+@router.get(
+    "/internal/learning/runtime-state",
+    response_model=InternalResponse,
+    summary="学习适应运行时状态（LA-15 自动降级作业查询）",
+)
+async def learning_runtime_state() -> InternalResponse:
+    """返回当前模式与运行时降级覆盖（只读；供 Java 作业判断是否处于 enforce）。"""
+    override = await learning.refresh_runtime_override()
+    return InternalResponse(
+        data={
+            "learning_feedback_enabled": bool(settings.learning_feedback_enabled),
+            "utility_rerank_mode": str(settings.memory_utility_rerank_mode),
+            "hybrid_mode": str(settings.memory_hybrid_mode),
+            "override": override,
+        }
+    )
 
 
 __all__ = [

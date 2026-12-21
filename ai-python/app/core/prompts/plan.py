@@ -9,10 +9,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional, Sequence
 
 PROMPT_ID = "plan_system"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
+
+
+def _workspace_roots(
+    workspace_path: str, workspace_paths: Optional[Sequence[str]] = None
+) -> list[str]:
+    """主文件夹首位、去重后的工作区根列表（LA-13 多文件夹）。"""
+    roots: list[str] = []
+    for raw in (workspace_path, *(workspace_paths or ())):
+        text = str(raw or "").strip()
+        if text and text not in roots:
+            roots.append(text)
+    return roots
 
 
 def render_plan_system_prompt(
@@ -20,6 +32,7 @@ def render_plan_system_prompt(
     workspace_path: str,
     tools: list[Any],
     memory_context: str = "",
+    workspace_paths: Optional[Sequence[str]] = None,
 ) -> str:
     """拼规划用的系统提示词。
 
@@ -53,10 +66,19 @@ def render_plan_system_prompt(
         parts.append("【可用工具】无（本次未绑定任何工具，所有步骤的 tool 一律填 none）")
         parts.append("")
 
-    if workspace_path:
+    roots = _workspace_roots(workspace_path, workspace_paths)
+    if roots:
         parts.append("【当前工作区】")
-        parts.append(workspace_path)
-        parts.append("所有文件路径都在此目录下；步骤描述里可以直接引用具体文件名。")
+        if len(roots) == 1:
+            parts.append(roots[0])
+            parts.append("所有文件路径都在此目录下；步骤描述里可以直接引用具体文件名。")
+        else:
+            parts.append(f"主文件夹（产物未显式指定路径时优先写入）：{roots[0]}")
+            for extra in roots[1:]:
+                parts.append(f"关联文件夹（可读取参考资料，同样可读写）：{extra}")
+            parts.append(
+                "所有文件路径都在上述文件夹内；步骤描述里可以直接引用具体文件名，产物优先写入主文件夹。"
+            )
         parts.append("")
 
     parts.append("【任务】")

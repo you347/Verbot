@@ -108,6 +108,91 @@ def _memory_dedupe_key(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
+def _select_memory_recall_entries(
+    private_hits: Sequence[Mapping[str, Any]],
+    shared_hits: Sequence[Mapping[str, Any]],
+    *,
+    max_chars: int,
+    preserve_order: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """选出实际进入注入上下文的记忆条目（用于渲染与学习反馈 ID 登记）。
+
+    ``preserve_order=False`` 保持旧行为（按 distance 升序）；enforce 的 utility
+    排序结果已由 ``rank_candidates`` 排好序，传 ``preserve_order=True`` 不得再按距离重排。
+    """
+    counts = {"private": 0, "shared": 0}
+    entries: list[dict[str, Any]] = []
+    if max_chars <= 0:
+        return entries, counts
+
+    candidates: list[tuple[str, int, str]] = []
+    seen: set[str] = set()
+    for scope, hits in (("private", private_hits), ("shared", shared_hits)):
+        ordered = list(hits or ())
+        if not preserve_order:
+            ordered = sorted(ordered, key=_memory_hit_distance)
+        for hit in ordered:
+            content = _memory_hit_content(hit).strip()
+            if not content:
+                continue
+            key = _memory_dedupe_key(content)
+            if key in seen:
+                logger.debug("记忆召回命中重复内容，已去重：scope=%s", scope)
+                continue
+            seen.add(key)
+            memory_id = _memory_hit_id(hit)
+            candidates.append(
+                (scope, memory_id, f"- [{scope}|memory_id={memory_id}] {content}")
+            )
+    if not candidates:
+        return entries, counts
+
+    header = f"【{MEMORY_RECALL_SECTION_TITLE}】\n{MEMORY_RECALL_NOTE}"
+    # 标题+说明已占满预算时不注入（只有标题没有资料没有意义）。
+    if len(header) + 1 >= max_chars:
+        return entries, counts
+    lines = [header]
+    used = len(header)
+    for scope, memory_id, line in candidates:
+        remaining = max_chars - used - 1  # 换行符
+        if remaining <= 0:
+            break
+        if len(line) <= remaining:
+            lines.append(line)
+            used += 1 + len(line)
+            counts[scope] += 1
+            entries.append(
+                {
+                    "scope": scope,
+                    "memory_id": memory_id,
+                    "memory_type": (
+                        "agent_memory" if scope == "private" else "global_memory"
+                    ),
+                    "line": line,
+                }
+            )
+            continue
+        # 至少保留可读前缀（否则整条不注入，避免半句话误导模型）。
+        if remaining >= 40:
+            truncated = line[: remaining - 1].rstrip() + "…"
+            lines.append(truncated)
+            counts[scope] += 1
+            entries.append(
+                {
+                    "scope": scope,
+                    "memory_id": memory_id,
+                    "memory_type": (
+                        "agent_memory" if scope == "private" else "global_memory"
+                    ),
+                    "line": truncated,
+                }
+            )
+        break
+    if not counts["private"] and not counts["shared"]:
+        return [], counts
+    return entries, counts
+
+
 def _render_memory_recall_context(
     private_hits: Sequence[Mapping[str, Any]],
     shared_hits: Sequence[Mapping[str, Any]],
@@ -121,50 +206,13 @@ def _render_memory_recall_context(
     - 含标题/说明的总字符数严格 ≤ ``max_chars``，超长条目按前缀截断并标 ``…``；
     - 没有任何条目放得下时返回空串（不返回只有标题的空壳）。
     """
-    counts = {"private": 0, "shared": 0}
-    if max_chars <= 0:
-        return "", counts
-
-    candidates: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for scope, hits in (("private", private_hits), ("shared", shared_hits)):
-        for hit in sorted(hits or (), key=_memory_hit_distance):
-            content = _memory_hit_content(hit).strip()
-            if not content:
-                continue
-            key = _memory_dedupe_key(content)
-            if key in seen:
-                logger.debug("记忆召回命中重复内容，已去重：scope=%s", scope)
-                continue
-            seen.add(key)
-            candidates.append(
-                (scope, f"- [{scope}|memory_id={_memory_hit_id(hit)}] {content}")
-            )
-    if not candidates:
-        return "", counts
-
-    header = f"【{MEMORY_RECALL_SECTION_TITLE}】\n{MEMORY_RECALL_NOTE}"
-    # 标题+说明已占满预算时不注入（只有标题没有资料没有意义）。
-    if len(header) + 1 >= max_chars:
-        return "", counts
-    lines = [header]
-    used = len(header)
-    for scope, line in candidates:
-        remaining = max_chars - used - 1  # 换行符
-        if remaining <= 0:
-            break
-        if len(line) <= remaining:
-            lines.append(line)
-            used += 1 + len(line)
-            counts[scope] += 1
-            continue
-        # 至少保留可读前缀（否则整条不注入，避免半句话误导模型）。
-        if remaining >= 40:
-            lines.append(line[: remaining - 1].rstrip() + "…")
-            counts[scope] += 1
-        break
+    entries, counts = _select_memory_recall_entries(
+        private_hits, shared_hits, max_chars=max_chars
+    )
     if not counts["private"] and not counts["shared"]:
         return "", counts
+    header = f"【{MEMORY_RECALL_SECTION_TITLE}】\n{MEMORY_RECALL_NOTE}"
+    lines = [header] + [entry["line"] for entry in entries]
     return "\n".join(lines)[:max_chars], counts
 
 
@@ -174,6 +222,8 @@ async def _recall_memories_for_task(state: Mapping[str, Any]) -> dict[str, Any]:
     调用时机：``classify_intent`` 完成之后、``plan``/``execute`` 之前（每任务一次）。
     开关关闭 → **零调用**（不导入 memory、不访问 Chroma、不发事件）。
     失败/空/无 key → fail-soft（只记 debug），返回空段，不阻断任务。
+    LA-06：排序变体（baseline/utility）由分桶与 ``memory_utility_rerank_mode`` 决定；
+    shadow 仍注入 baseline，但额外计算 utility 排序做结构化对比日志。
     """
     empty: dict[str, Any] = {
         "memory_recall_context": "",
@@ -195,58 +245,207 @@ async def _recall_memories_for_task(state: Mapping[str, Any]) -> dict[str, Any]:
     top_k = max(1, int(getattr(_o().settings, "memory_recall_top_k", 5)))
     shared_top_k = max(1, int(getattr(_o().settings, "memory_recall_shared_top_k", 3)))
     max_chars = max(0, int(getattr(_o().settings, "memory_recall_max_chars", 1500)))
+    feedback_enabled = bool(getattr(_o().settings, "learning_feedback_enabled", False))
+    ranking_cfg: dict[str, Any] = {
+        "effective": "baseline",
+        "compare": False,
+        "assigned": "baseline",
+        "mode": "off",
+    }
+    if feedback_enabled:
+        try:
+            from app.core import learning  # noqa: WPS433
+
+            await learning.refresh_runtime_override()
+            ranking_cfg = learning.resolve_recall_ranking(task_id)
+        except Exception as exc:  # noqa: BLE001 - 排序配置失败回退基线
+            logger.debug("召回排序配置解析失败（回退 baseline）：%s", type(exc).__name__)
 
     started = _o().time.perf_counter()
-    private_hits: list[Mapping[str, Any]] = []
-    shared_hits: list[Mapping[str, Any]] = []
-    failures = 0
     try:
         from app.core import memory  # noqa: WPS433 - 开关关闭时零导入/零调用
     except Exception as exc:  # noqa: BLE001 - 依赖异常不得阻断任务
         logger.debug("记忆模块不可用，跳过召回（不阻断任务）：%s", type(exc).__name__)
         return empty
 
-    try:
-        private_hits = list(
-            await memory.search_agent_memories(user_id, agent_id, query, top_k=top_k)
-        )
-    except Exception as exc:  # noqa: BLE001 - 检索失败 fail-soft
-        failures += 1
-        logger.debug("私有记忆召回失败（不阻断任务）：%s", type(exc).__name__)
-    try:
-        shared_hits = list(
-            await memory.search_global_memories(user_id, query, top_k=shared_top_k)
-        )
-    except Exception as exc:  # noqa: BLE001 - 检索失败 fail-soft
-        failures += 1
-        logger.debug("共享记忆召回失败（不阻断任务）：%s", type(exc).__name__)
+    hybrid_enabled = bool(getattr(_o().settings, "memory_fts_enabled", False))
+
+    async def _search(
+        variant: str,
+    ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]], int]:
+        private_hits: list[Mapping[str, Any]] = []
+        shared_hits: list[Mapping[str, Any]] = []
+        search_failures = 0
+        try:
+            if hybrid_enabled:
+                if variant == "utility":
+                    private_hits = list(
+                        await memory.search_agent_memories_hybrid(
+                            user_id, agent_id, query, top_k=top_k, ranking_variant="utility"
+                        )
+                    )
+                else:
+                    private_hits = list(
+                        await memory.search_agent_memories_hybrid(
+                            user_id, agent_id, query, top_k=top_k
+                        )
+                    )
+            elif variant == "utility":
+                private_hits = list(
+                    await memory.search_agent_memories(
+                        user_id, agent_id, query, top_k=top_k, ranking_variant="utility"
+                    )
+                )
+            else:
+                private_hits = list(
+                    await memory.search_agent_memories(user_id, agent_id, query, top_k=top_k)
+                )
+        except Exception as exc:  # noqa: BLE001 - 检索失败 fail-soft
+            search_failures += 1
+            logger.debug("私有记忆召回失败（不阻断任务）：%s", type(exc).__name__)
+        try:
+            if hybrid_enabled:
+                if variant == "utility":
+                    shared_hits = list(
+                        await memory.search_global_memories_hybrid(
+                            user_id,
+                            query,
+                            top_k=shared_top_k,
+                            ranking_variant="utility",
+                            agent_id=agent_id,
+                        )
+                    )
+                else:
+                    shared_hits = list(
+                        await memory.search_global_memories_hybrid(
+                            user_id, query, top_k=shared_top_k, agent_id=agent_id
+                        )
+                    )
+            elif variant == "utility":
+                shared_hits = list(
+                    await memory.search_global_memories(
+                        user_id, query, top_k=shared_top_k, ranking_variant="utility"
+                    )
+                )
+            else:
+                shared_hits = list(
+                    await memory.search_global_memories(user_id, query, top_k=shared_top_k)
+                )
+        except Exception as exc:  # noqa: BLE001 - 检索失败 fail-soft
+            search_failures += 1
+            logger.debug("共享记忆召回失败（不阻断任务）：%s", type(exc).__name__)
+        return private_hits, shared_hits, search_failures
+
+    compare_utility: tuple[list[Mapping[str, Any]], list[Mapping[str, Any]], int] | None = None
+    if ranking_cfg["compare"]:
+        private_hits, shared_hits, failures = await _search("baseline")
+        # shadow：额外计算 utility 排序用于对比诊断，不改变注入内容
+        try:
+            compare_utility = await _search("utility")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("shadow 效用排序计算失败（忽略）：%s", type(exc).__name__)
+            compare_utility = None
+    elif ranking_cfg["effective"] == "utility":
+        private_hits, shared_hits, failures = await _search("utility")
+    else:
+        private_hits, shared_hits, failures = await _search("baseline")
 
     latency_ms = int((_o().time.perf_counter() - started) * 1000)
-    text, counts = _render_memory_recall_context(
-        private_hits, shared_hits, max_chars=max_chars
+    hybrid_mode = str(getattr(_o().settings, "memory_hybrid_mode", "shadow") or "shadow").lower()
+    preserve_order = ranking_cfg["effective"] == "utility" or (
+        hybrid_enabled and hybrid_mode == "enforce"
     )
+    if hybrid_enabled:
+        try:
+            diagnostic = memory.get_last_hybrid_diagnostic()
+            if diagnostic.get("degraded"):
+                logger.warning(
+                    "任务记忆召回混合检索降级：task_id=%s mode=%s degraded=%s vector=%s fts=%s",
+                    task_id,
+                    diagnostic.get("mode"),
+                    diagnostic.get("degraded"),
+                    diagnostic.get("vector_count"),
+                    diagnostic.get("fts_count"),
+                )
+        except Exception:  # noqa: BLE001 - 诊断读取失败不影响召回
+            pass
+    entries, counts = _select_memory_recall_entries(
+        private_hits, shared_hits, max_chars=max_chars, preserve_order=preserve_order
+    )
+    if counts["private"] or counts["shared"]:
+        text = "\n".join(
+            [f"【{MEMORY_RECALL_SECTION_TITLE}】\n{MEMORY_RECALL_NOTE}"]
+            + [entry["line"] for entry in entries]
+        )[:max_chars]
+    else:
+        text = ""
+    memory_recall_ids = [
+        {
+            "memory_type": entry["memory_type"],
+            "memory_id": int(entry["memory_id"]),
+        }
+        for entry in entries
+        if int(entry["memory_id"]) > 0
+    ]
     run_id = str(state.get("run_id") or "")
+    # 显式评价（D67）只依赖 learning_feedback_enabled，不依赖效用重排模式（off 时也登记召回映射）
+    if feedback_enabled:
+        try:
+            from app.core import learning  # noqa: WPS433
+
+            learning.remember_recall(task_id, memory_recall_ids)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("登记召回记忆 ID 失败（忽略）：%s", type(exc).__name__)
+        try:
+            from app.core import learning as _learning_redis  # noqa: WPS433
+
+            await _learning_redis.remember_recall_redis(task_id, memory_recall_ids)
+        except Exception as exc:  # noqa: BLE001 - Redis 映射失败不阻断任务
+            logger.debug("登记 Redis 召回记忆映射失败（忽略）：%s", type(exc).__name__)
+        if compare_utility is not None:
+            utility_private, utility_shared, _ = compare_utility
+            utility_entries, _ = _select_memory_recall_entries(
+                utility_private, utility_shared, max_chars=max_chars, preserve_order=True
+            )
+            baseline_ids = [
+                f"{entry['memory_type']}:{entry['memory_id']}" for entry in entries
+            ]
+            utility_ids = [
+                f"{entry['memory_type']}:{entry['memory_id']}" for entry in utility_entries
+            ]
+            logger.info(
+                "召回排序影子对比：task_id=%s mode=%s baseline_count=%s utility_count=%s order_changed=%s",
+                task_id,
+                ranking_cfg["mode"],
+                len(baseline_ids),
+                len(utility_ids),
+                baseline_ids != utility_ids,
+            )
     # 语义键跨重试稳定：task/run + 输入摘要（禁止随机数/时间戳）。
     query_digest = hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
+    event_payload: dict[str, Any] = {
+        "private_count": counts["private"],
+        "shared_count": counts["shared"],
+        "latency_ms": latency_ms,
+        "source": "chroma_error" if failures else "chroma",
+    }
+    if feedback_enabled and ranking_cfg["mode"] != "off":
+        event_payload["ranking_variant"] = ranking_cfg["effective"]
     await _o()._emit_semantic_event(
         "memory_recalled",
         task_id=task_id,
         run_id=run_id,
         semantic_key=f"memory_recall:{task_id}:{run_id or 'no-run'}:{query_digest}",
-        payload={
-            "private_count": counts["private"],
-            "shared_count": counts["shared"],
-            "latency_ms": latency_ms,
-            "source": "chroma_error" if failures else "chroma",
-        },
+        payload=event_payload,
     )
     if text:
         logger.info(
-            "任务开始记忆召回：task_id=%s private=%s shared=%s latency_ms=%s",
+            "任务开始记忆召回：task_id=%s private=%s shared=%s latency_ms=%s variant=%s",
             task_id,
             counts["private"],
             counts["shared"],
             latency_ms,
+            ranking_cfg["effective"],
         )
     else:
         logger.debug(
@@ -256,7 +455,12 @@ async def _recall_memories_for_task(state: Mapping[str, Any]) -> dict[str, Any]:
             len(shared_hits),
             failures,
         )
-    return {"memory_recall_context": text, "memory_recall_counts": counts}
+    result: dict[str, Any] = {
+        "memory_recall_context": text,
+        "memory_recall_counts": counts,
+        "memory_recall_ids": memory_recall_ids,
+    }
+    return result
 
 
 async def classify_intent_node(state: _o().TaskGraphState) -> dict[str, Any]:
@@ -333,6 +537,7 @@ async def plan_node(state: _o().TaskGraphState) -> dict[str, Any]:
         run_id=str(state.get("run_id") or "").strip() or None,
         instruction=plan_instruction or None,
         memory_context=str(state.get("memory_recall_context") or ""),
+        workspace_paths=list(state.get("workspace_paths") or []),
     )
 
     # R-02：hash/version 必须与「内容」同源计算/递增（陷阱 8）。
@@ -855,6 +1060,115 @@ async def _extract_long_term_memories(
         return []
 
 
+async def _maybe_reflect_for_state(
+    state: Mapping[str, Any],
+    *,
+    task_status: str,
+    budget_exceeded: bool,
+) -> None:
+    """LA-2：终态 Reflect（开关关闭零调用；失败 fail-soft，不阻断任务）。"""
+    try:
+        from app.core import reflect  # noqa: WPS433
+
+        if not bool(getattr(_o().settings, "reflection_enabled", False)):
+            return
+        task_id = int(state.get("task_id") or 0)
+        user_corrected = int(state.get("plan_revision") or 0) > 0
+        try:
+            from app.core import steer  # noqa: WPS433
+
+            user_corrected = user_corrected or steer.has_injected(task_id)
+        except Exception:  # noqa: BLE001
+            pass
+        await reflect.maybe_reflect_state(
+            state,
+            task_status=task_status,
+            budget_exceeded=budget_exceeded,
+            user_corrected=user_corrected,
+            user_stopped=False,
+            retried=int(state.get("retry_count") or 0) > 0,
+            recalled=state.get("memory_recall_ids") or [],
+        )
+    except Exception as exc:  # noqa: BLE001 - Reflect 失败不得影响任务完成
+        logger.warning(
+            "终态 Reflect 执行失败（不阻塞任务）：task_id=%s error=%s",
+            state.get("task_id") if isinstance(state, Mapping) else None,
+            type(exc).__name__,
+        )
+
+
+async def _settle_learning_feedback_for_state(
+    state: Mapping[str, Any],
+    *,
+    task_status: str,
+    budget_exceeded: bool,
+    verification_failed: bool,
+) -> None:
+    """LA-1：终态学习反馈结算（开关关闭零调用；失败 fail-soft，不阻断任务）。"""
+    task_id = 0
+    try:
+        from app.core import learning  # noqa: WPS433
+
+        if not bool(getattr(_o().settings, "learning_feedback_enabled", False)):
+            return
+        task_id = int(state.get("task_id") or 0)
+        user_id = int(state.get("user_id") or 0)
+        agent_id = int(state.get("agent_id") or 0)
+        if task_id <= 0 or user_id <= 0 or agent_id <= 0:
+            return
+        verify_results = [
+            item for item in (state.get("verification_results") or []) if isinstance(item, Mapping)
+        ]
+        verified_any = any(str(item.get("status") or "") == "verified" for item in verify_results)
+        failed_any = verification_failed or any(
+            str(item.get("status") or "") in ("failed", "unverified") for item in verify_results
+        )
+        verify_missing = not verified_any
+        verify_passed = bool(
+            verified_any and not failed_any and task_status == "done" and not budget_exceeded
+        )
+        user_corrected = int(state.get("plan_revision") or 0) > 0
+        try:
+            from app.core import steer  # noqa: WPS433
+
+            user_corrected = user_corrected or steer.has_injected(task_id)
+        except Exception:  # noqa: BLE001 - 插话状态读取失败不影响结算
+            pass
+        recalled = state.get("memory_recall_ids")
+        if not recalled:
+            recalled = learning.get_recall(task_id)
+        retry_count = max(0, int(state.get("retry_count") or 0))
+        await learning.settle_terminal_feedback(
+            task_id=task_id,
+            run_id=str(state.get("run_id") or ""),
+            user_id=user_id,
+            agent_id=agent_id,
+            task_status=task_status,
+            budget_exceeded=budget_exceeded,
+            verify_passed=verify_passed,
+            verify_missing=verify_missing,
+            retried=retry_count > 0,
+            user_corrected=user_corrected,
+            user_stopped=False,
+            recalled=recalled or [],
+            attempt_no=retry_count,
+        )
+    except Exception as exc:  # noqa: BLE001 - 学习反馈失败不得影响任务完成
+        logger.warning(
+            "任务终态学习反馈结算失败（不阻塞任务）：task_id=%s error=%s",
+            task_id,
+            type(exc).__name__,
+        )
+    finally:
+        try:
+            from app.core import learning as _learning  # noqa: WPS433
+
+            if task_id:
+                _learning.clear_recall(task_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def execute_node(state: _o().TaskGraphState) -> dict[str, Any]:
     """节点 4：执行（ReAct 工具循环 → 汇总回复）。
 
@@ -1068,6 +1382,8 @@ async def execute_node(state: _o().TaskGraphState) -> dict[str, Any]:
         "budget_warned": bool(budget_state["warned"]),
         "budget_exceeded": bool(budget_state["exceeded"]),
         "verification_blockers": blocker_payload,
+        # LA-1：全部写后校验结果（含 verified/blocked/skipped），供终态信号判定
+        "verification_results": [item.to_dict() for item in verifications],
         # R-02：计划 vs 实际（plan 模式；goal 模式为空列表）。
         "plan_progress": list(plan_progress),
         # AA-18：正常结束/续跑完成都清空暂停态与快照。
@@ -1273,10 +1589,25 @@ async def persist_node(state: _o().TaskGraphState) -> dict[str, Any]:
             workspace_id=agent_config.workspace_id,
         )
 
+        # LA-2：终态 Reflect（在现有记忆抽取之后；开关默认关闭；失败 fail-soft）
+        await _maybe_reflect_for_state(
+            state,
+            task_status=final_status,
+            budget_exceeded=budget_exceeded,
+        )
+
         # 共享短期记忆（第 2 象限 / T30）：任务**成功收尾**时写一条结论摘要
         # （``source=auto_summary``）。只加这一次写入，不改任务状态机、事件序列与 WS 事件。
         if final_status == "done":
             await _o()._remember_result_summary(user_id=user_id, summary=summary)
+
+        # LA-1：终态学习反馈（开关关闭时零调用零事件；失败 fail-soft）
+        await _settle_learning_feedback_for_state(
+            state,
+            task_status=final_status,
+            budget_exceeded=budget_exceeded,
+            verification_failed=verification_failed,
+        )
 
     return {}
 

@@ -145,6 +145,8 @@ class TaskRunContext:
     workspace_path: str
     input_text: str
     agent_config: AgentConfig
+    #: LA-13：分组关联文件夹集合（主文件夹首位；缺省回退 [workspace_path]）。
+    workspace_paths: list[str] = field(default_factory=list)
     #: 会话标识（P4.5）：私有短期记忆分桶、下行事件以它为准。
     #: Java 未下发时为空串，走 legacy 兜底（thread_id / 旧短期记忆键）。
     session_id: str = ""
@@ -192,6 +194,8 @@ class TaskRunContext:
     child_task_ids: set[int] = field(default_factory=set)
     #: 任务附件（已暂存到任务隔离临时目录的元数据）。
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    #: LA-1：任务重试次数（来自 Java tasks.retry_count；用于 retry_after_failure 信号）。
+    retry_count: int = 0
 
 
 #: 运行中的任务表：``task_id -> TaskRunContext``（**本进程已加载上下文缓存**）。
@@ -1413,6 +1417,27 @@ async def _release_task_claim(task_id: int) -> None:
         logger.debug("释放任务执行权失败：task_id=%s err=%s", task_id, type(exc).__name__)
 
 
+def _resolve_task_workspace_paths(
+    primary_workspace: str, raw_paths: Optional[Sequence[str]]
+) -> list[str]:
+    """LA-13：合并主工作区与附加文件夹，canonical 化、去重、主文件夹固定首位。
+
+    非法/不存在路径跳过（fail-soft；安全边界仍由工具层 canonical 白名单兜底）。
+    """
+    from app.safety.sandbox_guard import canonical_workspace_path  # noqa: WPS433
+
+    paths: list[str] = []
+    if primary_workspace:
+        paths.append(primary_workspace)
+    for raw in raw_paths or []:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        canonical = canonical_workspace_path(raw)
+        if canonical and canonical not in paths:
+            paths.append(canonical)
+    return paths
+
+
 async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
     """接收并启动一个任务（``POST /api/v1/tasks/execute``，文档 12.1）。
 
@@ -1475,6 +1500,12 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         command_mode=payload.command_mode,
         # V2-A2：只使用 mandate 校验后的 canonical 工作区（不接受 payload 原始字符串直接进 ctx）。
         workspace_path=canonical_workspace,
+        # LA-13：workspace_paths 来自执行请求或 AgentConfig；缺省回退 [workspace_path]
+        workspace_paths=_resolve_task_workspace_paths(
+            canonical_workspace,
+            getattr(payload, "workspace_paths", None)
+            or getattr(payload.agent_config, "workspace_paths", None),
+        ),
         input_text=effective_input_text,
         attachments=prepared_attachments,
         agent_config=payload.agent_config,
@@ -1495,6 +1526,7 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
             getattr(getattr(payload, "mandate", None), "mandate_id", 0) or 0
         ),
         mandate_allowed_tools=_mandate_scope_tools(payload),
+        retry_count=int(getattr(payload, "retry_count", 0) or 0),
     )
     _running_tasks[task_id] = ctx
     # 重启救援：把最小上下文留在 Redis，配合落盘 checkpoint 才能续跑（见 submit_user_input）
@@ -2040,6 +2072,7 @@ def _evaluate_permission_policy(
     call_args: Mapping[str, Any],
     workspace_path: str,
     *,
+    workspace_paths: Optional[Sequence[str]] = None,
     child_mode: Optional[str] = None,
     authoritative_mode: bool = False,
     require: bool = False,
@@ -2085,7 +2118,12 @@ def _evaluate_permission_policy(
             mode = Mode(str(child_mode))
         else:
             mode = min_mode(parent_mode, child_mode) if child_mode else parent_mode
-        roots = tuple(str(p) for p in default_allowed_roots(workspace_path or None))
+        roots = tuple(
+            str(p)
+            for p in default_allowed_roots(
+                workspace_path or None, workspace_paths=list(workspace_paths or []) or None
+            )
+        )
         policy = PermissionPolicy(
             mode=mode,
             workspace_roots=roots,
@@ -2321,6 +2359,7 @@ async def _call_tool_handler_with_snapshot(
     name: str,
     call_args: Mapping[str, Any],
     workspace_path: str,
+    workspace_paths: Optional[Sequence[str]] = None,
     agent_id: Optional[int],
     task_id: Optional[int],
     step_order: int,
@@ -2408,7 +2447,11 @@ async def _call_tool_handler_with_snapshot(
         if "workspace_path" in tool_args:
             tool_args.pop("workspace_path")
             logger.warning("工具参数自带 workspace_path，已忽略并使用任务上下文工作区：tool=%s", name)
-        injected: dict[str, Any] = {"workspace_path": workspace_path or None}
+        tool_args.pop("workspace_paths", None)
+        injected: dict[str, Any] = {
+            "workspace_path": workspace_path or None,
+            "workspace_paths": list(workspace_paths or []) or None,
+        }
         # WB-8：delegate 的 agent_id 是「目标子 Agent」，与通用注入的「当前 Agent」同名。
         # 通用路径继续注入当前 agent_id；delegate 的父 Agent 信息由 delegate_context 提供。
         if name != "delegate":
@@ -3476,6 +3519,7 @@ def _build_plan_system_prompt(
     workspace_path: str,
     tools: list[Any],
     memory_context: str = "",
+    workspace_paths: Optional[Sequence[str]] = None,
 ) -> str:
     """规划用系统提示词（模板与版本见 app/core/prompts/plan.py）。"""
     return render_plan_system_prompt(
@@ -3483,6 +3527,7 @@ def _build_plan_system_prompt(
         workspace_path,
         tools,
         memory_context=memory_context,
+        workspace_paths=workspace_paths,
     )
 
 
@@ -3628,6 +3673,7 @@ async def _generate_plan_steps(
     run_id: Optional[str] = None,
     instruction: Optional[str] = None,
     memory_context: str = "",
+    workspace_paths: Optional[Sequence[str]] = None,
 ) -> list[dict[str, Any]]:
     """用 LLM 生成执行计划步骤列表。
 
@@ -3668,7 +3714,11 @@ async def _generate_plan_steps(
     allowed_tools = {spec.code for spec in specs}
 
     system_prompt = _build_plan_system_prompt(
-        agent_config, workspace_path, specs, memory_context=memory_context
+        agent_config,
+        workspace_path,
+        specs,
+        memory_context=memory_context,
+        workspace_paths=workspace_paths,
     )
     user_prompt = f"用户输入：{input_text}"
     if instruction:

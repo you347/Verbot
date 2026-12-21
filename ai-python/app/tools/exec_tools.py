@@ -34,7 +34,7 @@ import time
 import uuid
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from app.safety.sandbox_guard import normalize_agent_path, resolve_safe_path
 from app.schemas.common import ApiError, ErrorCode
@@ -103,12 +103,35 @@ def _output_changed(
     return before != after
 
 
-def _map_host_paths_for_container(text: str, workspace_path: Optional[str]) -> str:
-    """把宿主任务路径/产出路径替换成沙箱内挂载点。
+def _extra_mount_pairs(
+    workspace_path: Optional[str], workspace_paths: Optional[Sequence[str]]
+) -> list[tuple[str, str]]:
+    """LA-13：关联文件夹（不含主文件夹）→ 容器只读挂载对；失败 fail-soft 返回空。"""
+    extras = [
+        str(path)
+        for path in (workspace_paths or ())
+        if str(path or "").strip() and str(path) != str(workspace_path or "")
+    ]
+    if not extras:
+        return []
+    try:
+        from sandbox.runner import extra_readonly_mounts  # noqa: WPS433
+
+        return extra_readonly_mounts(workspace_path, extras)
+    except Exception:  # noqa: BLE001 - 挂载规划失败不扩大权限，仅不挂载
+        return []
+
+
+def _map_host_paths_for_container(
+    text: str,
+    workspace_path: Optional[str],
+    extra_mounts: Sequence[tuple[str, str]] = (),
+) -> str:
+    """把宿主任务路径/产出路径/关联文件夹路径替换成沙箱内挂载点。
 
     模型经常把 file_read 用的宿主路径原样带进 code_exec/shell_exec；容器里并不存在
     ``/workspaces/...``，只会导致 FileNotFoundError。这里只做已知挂载点的字符串映射：
-    任务工作区 → ``/workspace``，产出目录 → ``/output``。
+    任务工作区 → ``/workspace``，关联文件夹 → ``/workspace_ro/N``，产出目录 → ``/output``。
     """
     if not text:
         return text
@@ -116,8 +139,24 @@ def _map_host_paths_for_container(text: str, workspace_path: Optional[str]) -> s
 
     pairs: list[tuple[str, str]] = []
     if workspace_path:
-        pairs.append((str(workspace_path), "/workspace"))
-    pairs.append((str(settings.sandbox_output_path), "/output"))
+        pairs.append((str(workspace_path), _CONTAINER_WORKSPACE))
+        try:
+            resolved = str(Path(workspace_path).resolve(strict=False))
+            if resolved and resolved != str(workspace_path):
+                pairs.append((resolved, _CONTAINER_WORKSPACE))
+        except OSError:
+            pass
+    for host, container in extra_mounts or ():
+        if not host:
+            continue
+        pairs.append((str(host), container))
+        try:
+            resolved = str(Path(host).resolve(strict=False))
+            if resolved and resolved != str(host):
+                pairs.append((resolved, container))
+        except OSError:
+            pass
+    pairs.append((str(settings.sandbox_output_path), _CONTAINER_OUTPUT))
     for host, container in sorted(pairs, key=lambda item: len(item[0]), reverse=True):
         if not host:
             continue
@@ -314,7 +353,12 @@ async def _run_sandbox(
         raise
 
 
-def _sanitize(text: str, *, workspace_path: Optional[str]) -> str:
+def _sanitize(
+    text: str,
+    *,
+    workspace_path: Optional[str],
+    extra_mounts: Sequence[tuple[str, str]] = (),
+) -> str:
     """遮蔽容器输出里可能出现的**宿主路径**（§八：不回显宿主目录结构）。"""
     if not text:
         return text
@@ -322,9 +366,22 @@ def _sanitize(text: str, *, workspace_path: Optional[str]) -> str:
     replacements: list[tuple[str, str]] = []
     if workspace_path:
         replacements.append((workspace_path, _CONTAINER_WORKSPACE))
-        replacements.append(
-            (str(Path(workspace_path).resolve(strict=False)), _CONTAINER_WORKSPACE)
-        )
+        try:
+            replacements.append(
+                (str(Path(workspace_path).resolve(strict=False)), _CONTAINER_WORKSPACE)
+            )
+        except OSError:
+            pass
+    for host, container in extra_mounts or ():
+        if not host:
+            continue
+        replacements.append((str(host), container))
+        try:
+            resolved = str(Path(host).resolve(strict=False))
+            if resolved != str(host):
+                replacements.append((resolved, container))
+        except OSError:
+            pass
     try:
         from app.core.config import settings
 
@@ -332,7 +389,7 @@ def _sanitize(text: str, *, workspace_path: Optional[str]) -> str:
     except Exception:  # noqa: BLE001 - 遮蔽失败不影响主流程
         pass
 
-    for host, container in replacements:
+    for host, container in sorted(replacements, key=lambda item: len(item[0]), reverse=True):
         if host:
             text = text.replace(host, container)
     return text
@@ -424,6 +481,7 @@ async def code_exec(
     source: str = "",
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[Sequence[str]] = None,
     agent_id: Optional[int] = None,
     background: bool = False,
 ) -> ToolResult:
@@ -442,15 +500,16 @@ async def code_exec(
         )
     if not (source or "").strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "source 不能为空", http_status=400)
-    source = _map_host_paths_for_container(source, workspace_path)
+    extra_mounts = _extra_mount_pairs(workspace_path, workspace_paths)
+    extra_paths = [host for host, _container in extra_mounts]
+    source = _map_host_paths_for_container(source, workspace_path, extra_mounts)
 
     # H3A-P2：background=true 走 Job Manager 提交；同步路径（默认）完全不变。
     if _is_background(background):
-        return await _background_tool_result(
-            "code_exec",
-            {"source": source, "workspace_path": workspace_path},
-            start,
-        )
+        payload: dict[str, Any] = {"source": source, "workspace_path": workspace_path}
+        if extra_paths:
+            payload["extra_workspace_paths"] = extra_paths
+        return await _background_tool_result("code_exec", payload, start)
 
     from sandbox.runner import get_sandbox_executor  # 延迟导入，避免加载期副作用
 
@@ -462,13 +521,16 @@ async def code_exec(
     executor = get_sandbox_executor()
     name = _new_container_name()
     output_before = _snapshot_output_state()
+    run_kwargs: dict[str, Any] = {"source": source, "workspace_path": workspace_path}
+    if extra_mounts:
+        run_kwargs["extra_mounts"] = extra_mounts
     try:
         result, kill_detail = await _run_sandbox(
             "code_exec",
             executor,
             name,
             executor.run_python,
-            {"source": source, "workspace_path": workspace_path},
+            run_kwargs,
             timeout_s=_effective_timeout_seconds(),
         )
     finally:
@@ -483,10 +545,14 @@ async def code_exec(
         tool_result.message = f"{tool_result.message}；{kill_detail}"
     if tool_result.data:
         tool_result.data["stdout"] = _sanitize(
-            str(tool_result.data.get("stdout") or ""), workspace_path=workspace_path
+            str(tool_result.data.get("stdout") or ""),
+            workspace_path=workspace_path,
+            extra_mounts=extra_mounts,
         )
         tool_result.data["stderr"] = _sanitize(
-            str(tool_result.data.get("stderr") or ""), workspace_path=workspace_path
+            str(tool_result.data.get("stderr") or ""),
+            workspace_path=workspace_path,
+            extra_mounts=extra_mounts,
         )
         tool_result.data = attach_diagnostics(
             tool_result.data,
@@ -501,6 +567,7 @@ async def shell_exec(
     cwd: Optional[str] = None,
     *,
     workspace_path: Optional[str] = None,
+    workspace_paths: Optional[Sequence[str]] = None,
     agent_id: Optional[int] = None,
     background: bool = False,
 ) -> ToolResult:
@@ -511,33 +578,53 @@ async def shell_exec(
 
     if not (command or "").strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "command 不能为空", http_status=400)
-    command = _map_host_paths_for_container(command, workspace_path)
+    extra_mounts = _extra_mount_pairs(workspace_path, workspace_paths)
+    extra_paths = [host for host, _container in extra_mounts]
+    command = _map_host_paths_for_container(command, workspace_path, extra_mounts)
 
     workdir = _CONTAINER_WORKSPACE
     if cwd:
-        # cwd 必须在白名单内，且能映射进容器挂载点（否则 403，不静默忽略）
+        # cwd 必须在白名单内（主文件夹或关联文件夹），且能映射进容器只读挂载点（否则 403）
         resolved = resolve_safe_path(
-            normalize_agent_path(cwd, workspace_path), workspace_path=workspace_path, must_exist=False
+            normalize_agent_path(cwd, workspace_path),
+            workspace_path=workspace_path,
+            workspace_paths=workspace_paths,
+            must_exist=False,
         )
         if not workspace_path:
             raise ApiError(ErrorCode.FORBIDDEN, "未配置工作区，无法指定 cwd", http_status=403)
         ws = Path(workspace_path).resolve(strict=False)
+        workdir = ""
         try:
             rel = resolved.relative_to(ws)
-        except ValueError as exc:
-            raise ApiError(ErrorCode.FORBIDDEN, "工作目录不在工作区内", http_status=403) from exc
-        workdir = f"{_CONTAINER_WORKSPACE}/{rel.as_posix()}" if str(rel) != "." else _CONTAINER_WORKSPACE
+            workdir = (
+                f"{_CONTAINER_WORKSPACE}/{rel.as_posix()}"
+                if str(rel) != "." else _CONTAINER_WORKSPACE
+            )
+        except ValueError:
+            for host, container in extra_mounts:
+                try:
+                    extra_root = Path(host).resolve(strict=False)
+                    rel_extra = resolved.relative_to(extra_root)
+                except (OSError, ValueError):
+                    continue
+                workdir = (
+                    f"{container}/{rel_extra.as_posix()}"
+                    if str(rel_extra) != "." else container
+                )
+                break
+        if not workdir:
+            raise ApiError(ErrorCode.FORBIDDEN, "工作目录不在工作区内", http_status=403)
 
     wrapped = f"cd {workdir} 2>/dev/null || true; {command}"
 
     # H3A-P2：background=true 走 Job Manager 提交（payload 与同步路径同一 wrapped 命令）；
     # 同步路径（默认）完全不变，仍受信号量与 120s 超时约束。
     if _is_background(background):
-        return await _background_tool_result(
-            "shell_exec",
-            {"command": wrapped, "workspace_path": workspace_path},
-            start,
-        )
+        payload: dict[str, Any] = {"command": wrapped, "workspace_path": workspace_path}
+        if extra_paths:
+            payload["extra_workspace_paths"] = extra_paths
+        return await _background_tool_result("shell_exec", payload, start)
 
     from sandbox.runner import get_sandbox_executor
 
@@ -549,13 +636,16 @@ async def shell_exec(
     executor = get_sandbox_executor()
     name = _new_container_name()
     output_before = _snapshot_output_state()
+    run_kwargs: dict[str, Any] = {"command": wrapped, "workspace_path": workspace_path}
+    if extra_mounts:
+        run_kwargs["extra_mounts"] = extra_mounts
     try:
         result, kill_detail = await _run_sandbox(
             "shell_exec",
             executor,
             name,
             executor.run_shell,
-            {"command": wrapped, "workspace_path": workspace_path},
+            run_kwargs,
             timeout_s=_effective_timeout_seconds(),
         )
     finally:
@@ -571,10 +661,14 @@ async def shell_exec(
     if tool_result.data:
         tool_result.data["cwd"] = workdir
         tool_result.data["stdout"] = _sanitize(
-            str(tool_result.data.get("stdout") or ""), workspace_path=workspace_path
+            str(tool_result.data.get("stdout") or ""),
+            workspace_path=workspace_path,
+            extra_mounts=extra_mounts,
         )
         tool_result.data["stderr"] = _sanitize(
-            str(tool_result.data.get("stderr") or ""), workspace_path=workspace_path
+            str(tool_result.data.get("stderr") or ""),
+            workspace_path=workspace_path,
+            extra_mounts=extra_mounts,
         )
         tool_result.data = attach_diagnostics(
             tool_result.data,

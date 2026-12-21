@@ -24,6 +24,7 @@ from app.core.prompts import (
     memory_extract,
     plan,
     react,
+    reflect,
     supervisor,
 )
 
@@ -35,6 +36,7 @@ PROMPT_VERSIONS: dict[str, str] = {
     react.PROMPT_ID: react.PROMPT_VERSION,
     supervisor.PROMPT_ID: supervisor.PROMPT_VERSION,
     memory_extract.PROMPT_ID: memory_extract.PROMPT_VERSION,
+    reflect.PROMPT_ID: reflect.PROMPT_VERSION,
 }
 
 #: prompt_id -> 模块（回归测试按 registry 遍历，防漏家具）。
@@ -45,6 +47,7 @@ PROMPT_MODULES: dict[str, Any] = {
     react.PROMPT_ID: react,
     supervisor.PROMPT_ID: supervisor,
     memory_extract.PROMPT_ID: memory_extract,
+    reflect.PROMPT_ID: reflect,
 }
 
 

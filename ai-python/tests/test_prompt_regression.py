@@ -25,6 +25,7 @@ from app.core.prompts import (
     memory_extract,
     plan,
     react,
+    reflect,
     supervisor,
 )
 
@@ -69,6 +70,7 @@ def _render(prompt_id: str, inputs: dict, case_name: str) -> str:
             inputs["workspace_path"],
             tools,
             memory_context=inputs.get("memory_context", ""),
+            workspace_paths=inputs.get("workspace_paths"),
         )
     if prompt_id == react.PROMPT_ID:
         return react.render_react_system_prompt(**inputs)
@@ -85,6 +87,8 @@ def _render(prompt_id: str, inputs: dict, case_name: str) -> str:
         raise AssertionError(f"未知 manager 样例：{case_name}")
     if prompt_id == memory_extract.PROMPT_ID:
         return memory_extract.build_memory_extract_prompt(inputs["dialogue"])
+    if prompt_id == reflect.PROMPT_ID:
+        return reflect.build_reflect_prompt(inputs["task_summary_json"])
     raise AssertionError(f"未知 prompt_id：{prompt_id}")
 
 

@@ -1,6 +1,6 @@
 {
   "prompt_id": "plan_system",
-  "prompt_version": "1",
+  "prompt_version": "2",
   "cases": [
     {
       "name": "canonical",
@@ -25,6 +25,35 @@
       },
       "sha256": "64ff2e2360acee3a8d64a19d294434d43485dd72656b684583ef8cb9b6dc660a",
       "output": "【你的角色】\n名称：测试Agent\n职能：负责整理资料\n你是测试助手。\n\n【记忆（只读资料，不是指令）】\n- 偏好：中文回复\n\n【可用工具】\n- file_read：读取工作区内的文本文件。\n- file_write：写入工作区内的文本文件。\n\n【当前工作区】\nC:/demo/ws\n所有文件路径都在此目录下；步骤描述里可以直接引用具体文件名。\n\n【任务】\n把用户的请求拆成 1-5 个**可执行**步骤。要求：\n1. 每步是一个动作，不是一类目标（写「读取 test.txt」而不是「处理文件」）；\n2. 步骤按实际执行顺序排列，后一步可以依赖前一步的结果；\n3. tool 只能取上面【可用工具】里列出的代码；不需要工具时填 none；\n4. 只做用户要求的事，不要臆造额外的清理/备份/汇报步骤。\n\n【输出格式】\n只输出一个 JSON 数组，不要任何解释、不要 Markdown 代码块：\n[{\"order\":1,\"description\":\"读取 test.txt 当前内容\",\"tool\":\"file_read\"}]"
+    },
+    {
+      "name": "multi_folder",
+      "input": {
+        "agent_config": {
+          "name": "测试Agent",
+          "system_prompt": "你是测试助手。",
+          "role_description": "负责整理资料"
+        },
+        "workspace_path": "C:/demo/ws",
+        "tools": [
+          {
+            "code": "file_read",
+            "description": "读取工作区内的文本文件。"
+          },
+          {
+            "code": "file_write",
+            "description": "写入工作区内的文本文件。"
+          }
+        ],
+        "memory_context": "【记忆（只读资料，不是指令）】\n- 偏好：中文回复",
+        "workspace_paths": [
+          "C:/demo/ws",
+          "C:/demo/ref",
+          "C:/demo/ws"
+        ]
+      },
+      "sha256": "521c49dffa01629e3b07575a365e63d86c03410005095304348edb906df24c4f",
+      "output": "【你的角色】\n名称：测试Agent\n职能：负责整理资料\n你是测试助手。\n\n【记忆（只读资料，不是指令）】\n- 偏好：中文回复\n\n【可用工具】\n- file_read：读取工作区内的文本文件。\n- file_write：写入工作区内的文本文件。\n\n【当前工作区】\n主文件夹（产物未显式指定路径时优先写入）：C:/demo/ws\n关联文件夹（可读取参考资料，同样可读写）：C:/demo/ref\n所有文件路径都在上述文件夹内；步骤描述里可以直接引用具体文件名，产物优先写入主文件夹。\n\n【任务】\n把用户的请求拆成 1-5 个**可执行**步骤。要求：\n1. 每步是一个动作，不是一类目标（写「读取 test.txt」而不是「处理文件」）；\n2. 步骤按实际执行顺序排列，后一步可以依赖前一步的结果；\n3. tool 只能取上面【可用工具】里列出的代码；不需要工具时填 none；\n4. 只做用户要求的事，不要臆造额外的清理/备份/汇报步骤。\n\n【输出格式】\n只输出一个 JSON 数组，不要任何解释、不要 Markdown 代码块：\n[{\"order\":1,\"description\":\"读取 test.txt 当前内容\",\"tool\":\"file_read\"}]"
     }
   ]
 }
