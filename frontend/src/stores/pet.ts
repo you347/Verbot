@@ -16,6 +16,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { PetEmotion, PetState, Rect } from '@/components/pet/types'
+import { is_tauri_runtime, tauri_invoke } from '@/api/tauri'
 
 /** 安全区上报体，字段名与设计 §5.2 逐字对齐 */
 export interface SafeZonePayload {
@@ -136,10 +137,9 @@ export const usePetStore = defineStore('pet', () => {
    * 返回 true 表示命令真的调用成功（用于区分「浏览器 no-op」与「Rust 已收到」）。
    */
   async function call(command: string, args?: Record<string, unknown>): Promise<boolean> {
-    const t = (window as any).__TAURI__
-    if (!t?.core?.invoke) return false
+    if (!is_tauri_runtime()) return false
     try {
-      await t.core.invoke(command, args)
+      await tauri_invoke(command, args)
       available.value = true
       return true
     } catch (err) {

@@ -27,6 +27,10 @@ vi.mock('@/api/request', () => ({
   getToken: () => 'test-token'
 }))
 
+vi.mock('@/api/wsTicket', () => ({
+  fetchVoiceTicket: vi.fn(async () => ({ ticket: 'voice-ticket-test', expires_in: 60 }))
+}))
+
 vi.mock('@/utils/audio', () => ({
   MAX_RECORDING_MS: 60_000,
   create_pcm_streamer: vi.fn(
@@ -170,7 +174,8 @@ describe('useDictation 流式听写状态机', () => {
 
     expect(get_user_media).toHaveBeenCalledTimes(1)
     expect(FakeWebSocket.instances).toHaveLength(1)
-    expect(socket.url).toContain('/ws/voice_stream?token=test-token&session_id=')
+    expect(socket.url).toContain('/ws/voice_stream?ticket=voice-ticket-test&session_id=')
+    expect(socket.url).not.toContain('test-token')
     expect(dictation.phase.value).toBe('recording')
     expect(audio_mock.pcm_start_count).toBe(1)
 
@@ -372,6 +377,7 @@ describe('voiceStream 共用工具', () => {
       on_error: (message) => errors.push(message)
     })
     const connect_promise = session.connect()
+    await Promise.resolve()
     const socket = latest_socket()
     socket.trigger_open()
     expect(await connect_promise).toEqual({ ok: true })
@@ -405,6 +411,7 @@ describe('voiceStream 共用工具', () => {
       on_remote_close: () => remote_closes.push(1)
     })
     const connect_promise = session.connect()
+    await Promise.resolve()
     const socket = latest_socket()
     socket.trigger_open()
     await connect_promise

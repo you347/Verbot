@@ -17,6 +17,13 @@ import PetActionPanel from '@/components/pet/PetActionPanel.vue'
 import DragHandle from '@/components/pet/DragHandle.vue'
 import type { PetEmotion, PetState, Rect } from '@/components/pet/types'
 import { EMOTION_LABELS } from '@/stores/pet'
+import {
+  is_tauri_runtime,
+  tauri_current_monitor,
+  tauri_current_window,
+  tauri_invoke,
+  tauri_listen
+} from '@/api/tauri'
 
 /**
  * PET-14：情绪标签 → VoiceAvatar 附加姿势的注入通道。
@@ -126,35 +133,23 @@ interface MonitorInfo {
 }
 
 interface TauriWindowHandle {
+  label?: string
   currentMonitor?: () => Promise<MonitorInfo | null>
   outerPosition?: () => Promise<PhysicalPoint>
   innerSize?: () => Promise<PhysicalSize>
 }
 
-interface TauriApi {
-  core?: { invoke?: (name: string, args?: Record<string, unknown>) => Promise<unknown> }
-  event?: { listen?: (event: string, handler: (e: { payload: unknown }) => void) => Promise<() => void> }
-  window?: { getCurrentWindow?: () => TauriWindowHandle }
-}
-
-function tauri(): TauriApi | null {
-  return (window as unknown as { __TAURI__?: TauriApi }).__TAURI__ ?? null
-}
-
-/** 浏览器直开时 __TAURI__ 不存在 → 静默返回，页面照常渲染 */
+/** 浏览器直开时非 Tauri 环境 → 静默返回，页面照常渲染（#3：走 @tauri-apps/api 桥接） */
 function invoke(cmd: string, args: Record<string, unknown>): void {
-  const t = tauri()
-  if (!t?.core?.invoke) return
-  t.core.invoke(cmd, args).catch((err: unknown) => {
+  if (!is_tauri_runtime()) return
+  void tauri_invoke(cmd, args).catch((err: unknown) => {
     console.warn(`[pet] ${cmd} 调用失败`, err)
     // 浮窗没有可读控制台：把失败原因经既有可用的 pet_dispatch 回传给壳（Rust 打到 stderr）
-    if (cmd !== 'pet_dispatch' && t.core?.invoke) {
-      void t.core
-        .invoke('pet_dispatch', {
-          state: 'debug',
-          text: `${cmd}: ${err instanceof Error ? err.message : String(err)}`
-        })
-        .catch(() => {})
+    if (cmd !== 'pet_dispatch') {
+      void tauri_invoke('pet_dispatch', {
+        state: 'debug',
+        text: `${cmd}: ${err instanceof Error ? err.message : String(err)}`
+      }).catch(() => {})
     }
   })
 }
@@ -168,15 +163,14 @@ function error_text(err: unknown): string {
   return String(err)
 }
 
-/** 需要知道成败的命令；浏览器直开（无 __TAURI__）按成功 no-op */
+/** 需要知道成败的命令；非 Tauri 环境按成功 no-op */
 async function invoke_checked(
   cmd: string,
   args: Record<string, unknown>
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const t = tauri()
-  if (!t?.core?.invoke) return { ok: true }
+  if (!is_tauri_runtime()) return { ok: true }
   try {
-    await t.core.invoke(cmd, args)
+    await tauri_invoke(cmd, args)
     return { ok: true }
   } catch (err) {
     return { ok: false, error: error_text(err) }
@@ -589,26 +583,19 @@ let ratio_syncing = false
  * 这里读实际几何后用既有 `pet_move_to`（物理像素，duration 0）把窗口拉回工作区，不新增 IPC。
  * 窗口比工作区还大时（超小屏 + 大档位）钉在工作区左上角，至少保证左上角可见。
  * 读数失败（浏览器直开 / 显示器枚举为空）静默跳过；返回下发的落点，无需移动时返回 null。
- * Tauri v2 全局 API：显示器 getter 是**模块函数** `window.__TAURI__.window.currentMonitor()`，
- * 不在 `getCurrentWindow()` 返回的 Window 实例上（实例只有 outerPosition/innerSize）。
- * PET-21 曾在实例上取它导致守卫恒真、运行时不可达（G-6 G6-D2），勿再踩。
+ * Tauri v2 的显示器 getter 是模块函数（@tauri-apps/api/window 的 currentMonitor），
+ * 不在 Window 实例上；#3 起统一经 api/tauri.ts 桥接调用。
  */
 async function clamp_to_work_area(): Promise<PhysicalPoint | null> {
-  const t = tauri()
-  const win = t?.window?.getCurrentWindow?.()
-  // TauriApi.window 的静态类型只声明了 getCurrentWindow；白名单禁止改函数外类型，
-  // 这里就地收窄出模块函数（运行时实测存在），不动接口定义。
-  const currentMonitor = (
-    t?.window as { currentMonitor?: () => Promise<MonitorInfo | null> } | undefined
-  )?.currentMonitor
-  if (!currentMonitor || !win?.outerPosition || !win.innerSize) return null
+  const win = tauri_current_window() as TauriWindowHandle | null
+  if (!win?.outerPosition || !win.innerSize) return null
   try {
     const [monitor, pos, size] = await Promise.all([
-      currentMonitor(),
+      tauri_current_monitor(),
       win.outerPosition(),
       win.innerSize()
     ])
-    const wa = monitor?.workArea
+    const wa = (monitor as MonitorInfo | null)?.workArea
     if (!wa) return null
     const max_x = wa.position.x + wa.size.width - size.width
     const max_y = wa.position.y + wa.size.height - size.height
@@ -887,8 +874,7 @@ onMounted(async () => {
     schedule_emit()
   }, IDLE_EMIT_INTERVAL)
 
-  const t = tauri()
-  if (!t?.event?.listen) return
+  if (!is_tauri_runtime()) return
   const pairs: Array<[string, (e: { payload: unknown }) => void]> = [
     ['pet://state', (e) => on_pet_state(e.payload)],
     ['pet://action', (e) => on_pet_action(e.payload)],
@@ -897,7 +883,7 @@ onMounted(async () => {
   ]
   for (const [name, handler] of pairs) {
     try {
-      const off = await t.event.listen(name, handler)
+      const off = await tauri_listen(name, handler)
       if (disposed) {
         off()
         continue

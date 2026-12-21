@@ -22,6 +22,7 @@ import {
   type OutputItem
 } from '@/api/resource'
 import { ElMessage } from '@/ui/message'
+import { sanitize_preview_url } from '@/utils/previewUrl'
 
 const route = useRoute()
 
@@ -31,7 +32,8 @@ const task_id = computed(() => {
   return Number.isFinite(raw) && raw > 0 ? raw : null
 })
 const path = computed(() => String(route.query.path ?? ''))
-const url = computed(() => String(route.query.url ?? ''))
+// 安全加固 12.3：仅允许 http/https；非法/危险协议返回空串（不渲染 iframe）
+const url = computed(() => sanitize_preview_url(route.query.url))
 
 const output = computed<OutputItem | null>(() => {
   if (type.value !== 'output') return null
@@ -118,7 +120,14 @@ async function on_download_output(item: OutputItem): Promise<void> {
         :output="output"
         @download="on_download_output"
       />
-      <iframe v-else-if="url" class="pv__frame" :src="url" title="网页预览" />
+      <iframe
+        v-else-if="url"
+        class="pv__frame"
+        :src="url"
+        title="网页预览"
+        sandbox="allow-scripts allow-forms allow-popups"
+        referrerpolicy="no-referrer"
+      />
       <div v-else class="pv__empty">预览参数缺失或不受支持。</div>
     </div>
   </div>

@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { http } from '@/api/request'
-import { fetchWsTicket } from '@/api/wsTicket'
+import { fetchVoiceTicket, fetchWsTicket } from '@/api/wsTicket'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -26,5 +26,16 @@ describe('V2-A6 fetchWsTicket', () => {
   it('expires_in 非法时归零（仅展示用途，不参与鉴权判断）', async () => {
     vi.spyOn(http, 'post').mockResolvedValue({ ticket: 'tk-1', expires_in: 'oops' })
     await expect(fetchWsTicket()).resolves.toEqual({ ticket: 'tk-1', expires_in: 0 })
+  })
+
+  it('语音独立短票走 POST /api/v1/voice-ticket（silent），空票抛错', async () => {
+    const spy = vi
+      .spyOn(http, 'post')
+      .mockResolvedValue({ ticket: 'voice-tk', expires_in: 60 })
+    await expect(fetchVoiceTicket()).resolves.toEqual({ ticket: 'voice-tk', expires_in: 60 })
+    expect(spy).toHaveBeenCalledWith('/api/v1/voice-ticket', undefined, { silent: true })
+
+    vi.spyOn(http, 'post').mockResolvedValue({ ticket: ' ', expires_in: 60 })
+    await expect(fetchVoiceTicket()).rejects.toThrow('服务端未返回有效的语音短票')
   })
 })

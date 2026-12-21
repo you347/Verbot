@@ -6,6 +6,7 @@
  */
 import { ref } from 'vue'
 import type { Rect } from '@/components/pet/types'
+import { is_tauri_runtime, tauri_current_window, tauri_invoke } from '@/api/tauri'
 
 interface TauriWindowLike {
   startDragging?: () => Promise<void>
@@ -22,28 +23,16 @@ const dragging = ref(false)
  */
 const emit = defineEmits<{ drag_start: []; drag_end: [] }>()
 
-/** 无 Tauri 环境（浏览器直开）时全部返回 null，调用点自行短路 */
+/** 无 Tauri 环境（浏览器直开）时全部返回 null，调用点自行短路（#3 走 @tauri-apps/api 桥接） */
 function current_window(): TauriWindowLike | null {
-  const t = (
-    window as unknown as {
-      __TAURI__?: {
-        window?: { getCurrentWindow?: () => TauriWindowLike }
-        webviewWindow?: { getCurrentWebviewWindow?: () => TauriWindowLike }
-      }
-    }
-  ).__TAURI__
-  if (!t) return null
-  return t.window?.getCurrentWindow?.() ?? t.webviewWindow?.getCurrentWebviewWindow?.() ?? null
+  return (tauri_current_window() as TauriWindowLike | null) ?? null
 }
 
 function invoke(cmd: string, args: Record<string, unknown>): void {
-  const t = (
-    window as unknown as {
-      __TAURI__?: { core?: { invoke?: (name: string, a?: Record<string, unknown>) => Promise<unknown> } }
-    }
-  ).__TAURI__
-  if (!t?.core?.invoke) return
-  t.core.invoke(cmd, args).catch((err: unknown) => console.warn(`[pet] ${cmd} 调用失败`, err))
+  if (!is_tauri_runtime()) return
+  void tauri_invoke(cmd, args).catch((err: unknown) =>
+    console.warn(`[pet] ${cmd} 调用失败`, err)
+  )
 }
 
 function sleep(ms: number): Promise<void> {

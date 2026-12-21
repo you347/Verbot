@@ -14,6 +14,7 @@
  */
 
 import { getToken } from '@/api/request'
+import { fetchVoiceTicket } from '@/api/wsTicket'
 
 /** 连接超时默认值（毫秒） */
 const DEFAULT_CONNECT_TIMEOUT_MS = 8000
@@ -185,20 +186,33 @@ export function createVoiceStream(options: VoiceStreamOptions = {}): VoiceStream
     socket.onclose = () => handle_socket_closed(socket)
   }
 
-  function connect(): Promise<VoiceStreamConnectResult> {
-    if (state === 'open' && ws) return Promise.resolve({ ok: true })
+  async function connect(): Promise<VoiceStreamConnectResult> {
+    if (state === 'open' && ws) return { ok: true }
 
     const token = getToken()
     if (!token) {
       state = 'closed'
-      return Promise.resolve({
+      return {
         ok: false,
         error: '登录已失效，请重新登录后再使用语音识别'
-      })
+      }
+    }
+
+    // #2：连接前换取独立语音短票（scope=voice_stream，≤60s 一次性），URL 不出现长期 JWT
+    let ticket = ''
+    try {
+      const ticket_data = await fetchVoiceTicket()
+      ticket = ticket_data.ticket
+    } catch {
+      state = 'closed'
+      return {
+        ok: false,
+        error: '无法获取语音连接凭证，请稍后重试或重新登录'
+      }
     }
 
     const url =
-      `${ws_base_url()}/ws/voice_stream?token=${encodeURIComponent(token)}` +
+      `${ws_base_url()}/ws/voice_stream?ticket=${encodeURIComponent(ticket)}` +
       `&session_id=${encodeURIComponent(session_id)}`
 
     state = 'connecting'
@@ -207,10 +221,10 @@ export function createVoiceStream(options: VoiceStreamOptions = {}): VoiceStream
       socket = new WebSocket(url)
     } catch {
       state = 'closed'
-      return Promise.resolve({
+      return {
         ok: false,
         error: '无法连接语音服务（请确认 Python 服务已启动）'
-      })
+      }
     }
     ws = socket
 

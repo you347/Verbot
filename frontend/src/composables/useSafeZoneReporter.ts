@@ -18,6 +18,7 @@ import { useRouter } from 'vue-router'
 import { useSafeZone } from '@/composables/useSafeZone'
 import { usePetStore } from '@/stores/pet'
 import { useUiStore } from '@/stores/ui'
+import { is_tauri_runtime, tauri_listen } from '@/api/tauri'
 
 /** 去抖窗口：布局抖动期（侧栏动画、模态框过渡）合并成一次上报 */
 const DEBOUNCE_MS = 120
@@ -77,16 +78,8 @@ export function useSafeZoneReporter() {
    * 所以再订阅 Tauri 的窗口聚焦事件；恢复后必定重报一次，不沿用最小化前的旧值。
    */
   function bind_tauri_focus(): void {
-    const t = (
-      window as unknown as {
-        __TAURI__?: {
-          event?: { listen?: (name: string, handler: () => void) => Promise<() => void> }
-        }
-      }
-    ).__TAURI__
-    if (!t?.event?.listen) return
-    void t.event
-      .listen('tauri://focus', () => schedule())
+    if (!is_tauri_runtime()) return
+    void tauri_listen('tauri://focus', () => schedule())
       .then((off) => {
         if (disposed) {
           off()

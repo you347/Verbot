@@ -28,6 +28,7 @@ import LoginHeroHost from '@/components/auth/LoginHeroHost.vue'
 import { getToken } from '@/api/request'
 import type { DeviceCodeData, DeviceStatus, VerificationScene } from '@/api/auth'
 import { pollDeviceToken, requestDeviceCode } from '@/api/auth'
+import { is_tauri_runtime, tauri_current_window_label, tauri_listen } from '@/api/tauri'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,18 +37,10 @@ const auth = useAuthStore()
 const ui = useUiStore()
 
 /* ------------------------------ PET-33 pet 登录态回收 ------------------------------ */
-/** 与 PetWindow 同源 duck-typing（withGlobalTauri 的 window.__TAURI__）；浏览器直开恒 null */
-interface LoginTauriApi {
-  event?: { listen?: (event: string, handler: (e: { payload: unknown }) => void) => Promise<() => void> }
-  window?: { getCurrentWindow?: () => { label?: string } }
-}
-function login_tauri(): LoginTauriApi | null {
-  return (window as unknown as { __TAURI__?: LoginTauriApi }).__TAURI__ ?? null
-}
-/** 仅 Tauri pet 窗口为 true；浏览器 / 主窗口恒 false */
+/** 仅 Tauri pet 窗口为 true；浏览器 / 主窗口恒 false（#3：经 @tauri-apps/api 桥接，不依赖 withGlobalTauri） */
 const is_pet = ref(false)
 try {
-  is_pet.value = login_tauri()?.window?.getCurrentWindow?.()?.label === 'pet'
+  is_pet.value = tauri_current_window_label() === 'pet'
 } catch {
   is_pet.value = false
 }
@@ -569,13 +562,11 @@ onMounted(() => {
   recover_if_authed()
   if (is_pet.value && !getToken()) {
     recover_timer = window.setInterval(recover_if_authed, 1000)
-    const t = login_tauri()
-    if (t?.event?.listen) {
-      t.event
-        .listen('pet://visible', (e) => {
-          const p = e.payload as { visible?: boolean } | null
-          if (p && p.visible) recover_if_authed()
-        })
+    if (is_tauri_runtime()) {
+      tauri_listen('pet://visible', (e) => {
+        const p = e.payload as { visible?: boolean } | null
+        if (p && p.visible) recover_if_authed()
+      })
         .then((un) => {
           if (!recover_alive) {
             un()

@@ -36,3 +36,25 @@ export async function fetchWsTicket(): Promise<WsTicketData> {
     expires_in: Number.isFinite(Number(data.expires_in)) ? Number(data.expires_in) : 0
   }
 }
+
+/** POST /api/v1/voice-ticket 响应 data（与 ws-ticket 同形，scope=voice_stream，≤60s） */
+export type VoiceTicketData = WsTicketData
+
+/**
+ * 取一张新的流式语音独立短票（#2）。
+ *
+ * 与 `fetchWsTicket` 类似：每次连接/重连都重新申请，禁止缓存复用；
+ * 语音 WS URL 只带 `?ticket=`，不再暴露长期用户 JWT。
+ */
+export async function fetchVoiceTicket(): Promise<VoiceTicketData> {
+  const data = await http.post<VoiceTicketData>('/api/v1/voice-ticket', undefined, {
+    silent: true
+  })
+  if (!data || typeof data.ticket !== 'string' || !data.ticket.trim()) {
+    throw new Error('服务端未返回有效的语音短票')
+  }
+  return {
+    ticket: data.ticket,
+    expires_in: Number.isFinite(Number(data.expires_in)) ? Number(data.expires_in) : 0
+  }
+}

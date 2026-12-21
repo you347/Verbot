@@ -41,13 +41,13 @@ describe('PET-33 F2 · pet 登录态自动回收（不 reload）', () => {
     expect(login_src).toMatch(/setInterval\(recover_if_authed, 1000\)/)
     expect(login_src).toMatch(/is_pet\.value && !getToken\(\)/)
   })
-  it('pet://visible 快路径 listen 且受 __TAURI__ 存在性 guarding（不引 npm 包）', () => {
-    expect(login_src).toMatch(/function login_tauri\(\): LoginTauriApi \| null/)
-    expect(login_src).toMatch(/__TAURI__\?: LoginTauriApi/)
-    expect(login_src).toMatch(/t\?\.event\?\.listen/)
-    expect(login_src).toMatch(/\.listen\('pet:\/\/visible'/)
+  it('pet://visible 快路径经 api/tauri 桥接（#3：发布版关闭 withGlobalTauri 后仍可用）', () => {
+    expect(login_src).toMatch(
+      /import \{ is_tauri_runtime, tauri_current_window_label, tauri_listen \} from '@\/api\/tauri'/
+    )
+    expect(login_src).toMatch(/if \(is_tauri_runtime\(\)\) \{[\s\S]*?tauri_listen\('pet:\/\/visible'/)
     expect(login_src).toMatch(/p && p\.visible/)
-    expect(login_src).not.toMatch(/from '@tauri-apps\/api/)
+    expect(login_src).not.toMatch(/__TAURI__/)
   })
   it('跳转复用 redirect_after_auth，不另写跳转逻辑', () => {
     expect(login_src).toMatch(/function recover_if_authed\(\): void \{[\s\S]*?void redirect_after_auth\(\)/)
@@ -63,8 +63,9 @@ describe('PET-33 F2 · pet 登录态自动回收（不 reload）', () => {
 
 describe('PET-33 F3 · pet 未登录紧凑提示（不渲染整页登录 UI）', () => {
   it('is_pet 安全判定 label===\'pet\' 且 try/catch（浏览器恒 false）', () => {
-    expect(login_src).toMatch(/window\?: \{ getCurrentWindow\?: \(\) => \{ label\?: string \} \}/)
-    expect(login_src).toMatch(/try \{\s*is_pet\.value = login_tauri\(\)\?\.window\?\.getCurrentWindow\?\.\(\)\?\.label === 'pet'\s*\} catch \{\s*is_pet\.value = false\s*\}/)
+    expect(login_src).toMatch(
+      /try \{\s*is_pet\.value = tauri_current_window_label\(\) === 'pet'\s*\} catch \{\s*is_pet\.value = false\s*\}/
+    )
   })
   it('pet_locked = is_pet && !token_present', () => {
     expect(login_src).toMatch(/const pet_locked = computed\(\(\) => is_pet\.value && !token_present\.value\)/)

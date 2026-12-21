@@ -119,16 +119,22 @@ fn spawn_instance_server(app: AppHandle, listener: std::net::TcpListener) {
 
 /// 安装包内嵌前端：编译期把 `frontend/dist` 打进 exe，运行时在 5175 提供静态服务。
 ///
-/// 设计取舍：
+/// 设计取舍（安全修复 #3）：
 /// - 桌面壳与 pet 窗口继续加载 `http://localhost:5175/...`，不改变既有 URL/路由/权限；
-/// - 开发机已有 Vite(5175) 时绑定失败 → 直接复用，不影响热更新；
-/// - 生产机未启动前端时由内嵌服务提供页面，避免安装后打开是旧构建/空白。
-fn start_embedded_web() {
+/// - **仅 debug 构建**允许 5175 被占用时复用已有服务（开发机 Vite 热更新）；
+/// - **release 构建**固定监听 5175 且绝不回退复用其它本机进程的页面：端口被占用直接
+///   返回错误并拒绝启动窗口，避免 WebView 加载攻击者页面后继承 Tauri IPC 能力。
+fn start_embedded_web() -> Result<(), String> {
     use include_dir::{include_dir, Dir};
 
     static FRONTEND: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../../frontend/dist");
 
-    let desired = desired_web_port();
+    // 发布版忽略 VERBOT_WEB_PORT：capabilities/default.json 只信任 5175，且必须由本进程独占
+    let desired = if cfg!(debug_assertions) {
+        desired_web_port()
+    } else {
+        DEFAULT_WEB_PORT
+    };
     let server = match tiny_http::Server::http(format!("127.0.0.1:{desired}")) {
         Ok(server) => {
             let _ = WEB_PORT.set(desired);
@@ -136,21 +142,27 @@ fn start_embedded_web() {
         }
         Err(err) => {
             eprintln!("[embedded-web] {desired} 已被占用：{err}");
-            if desired != DEFAULT_WEB_PORT {
-                match tiny_http::Server::http(format!("127.0.0.1:{DEFAULT_WEB_PORT}")) {
-                    Ok(server) => {
-                        let _ = WEB_PORT.set(DEFAULT_WEB_PORT);
-                        server
+            if cfg!(debug_assertions) {
+                if desired != DEFAULT_WEB_PORT {
+                    match tiny_http::Server::http(format!("127.0.0.1:{DEFAULT_WEB_PORT}")) {
+                        Ok(server) => {
+                            let _ = WEB_PORT.set(DEFAULT_WEB_PORT);
+                            server
+                        }
+                        Err(inner) => {
+                            eprintln!("[embedded-web] {DEFAULT_WEB_PORT} 也被占用（debug 复用现有前端服务）：{inner}");
+                            let _ = WEB_PORT.set(DEFAULT_WEB_PORT);
+                            return Ok(());
+                        }
                     }
-                    Err(inner) => {
-                        eprintln!("[embedded-web] {DEFAULT_WEB_PORT} 也被占用，复用现有前端服务：{inner}");
-                        let _ = WEB_PORT.set(DEFAULT_WEB_PORT);
-                        return;
-                    }
+                } else {
+                    // 开发机 Vite 已占用 5175：直接复用，不影响热更新。
+                    return Ok(());
                 }
             } else {
-                // 5175 已有服务（开发机 Vite）：直接复用，窗口仍加载 5175。
-                return;
+                return Err(format!(
+                    "前端端口 {DEFAULT_WEB_PORT} 被其它本机进程占用，拒绝加载外部页面"
+                ));
             }
         }
     };
@@ -224,6 +236,7 @@ fn start_embedded_web() {
             let _ = request.respond(response);
         }
     });
+    Ok(())
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -354,7 +367,11 @@ async fn open_preview_window(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let instance_listener = claim_single_instance();
-    start_embedded_web();
+    if let Err(err) = start_embedded_web() {
+        // #3 fail-closed：端口被未知本机进程占用时绝不加载其页面，直接退出并说明原因
+        eprintln!("[embedded-web] 启动中止：{err}");
+        std::process::exit(1);
+    }
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()

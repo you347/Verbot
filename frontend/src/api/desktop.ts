@@ -4,7 +4,7 @@
  *   - doc/电子规划/ag/cards/K2-TAURI.md（AA-17：通知权限/未聚焦/点击深链）
  *   - doc/电子规划/ag/design/R-Batch5-AA-Phase2-规划.md §2 裁定 6、§3 配置
  * 主要责任：
- *   1. 探测 Tauri 环境（withGlobalTauri 的 `window.__TAURI__`），浏览器直开一律 no-op；
+ *   1. 探测 Tauri 环境（#3 起走 `@tauri-apps/api` 模块桥接，不再依赖 withGlobalTauri），浏览器直开一律 no-op；
  *   2. 把系统通知转成 Rust 命令 `desktop_notify(title, body, task_id?)`；
  *   3. 解析通知点击/OS 深链（`/tasks/{id}`、`verbot://tasks/{id}`、`?task={id}`）为路由目标。
  * 说明：
@@ -12,6 +12,12 @@
  *     本层只做环境探测与入参归一化，失败绝不抛给调用方；
  *   - 浏览器 no-op 返回 `reason: 'not-desktop'`，与「开关关闭」「优先级不足」可区分。
  */
+
+import {
+  is_tauri_runtime,
+  tauri_invoke,
+  tauri_listen
+} from './tauri'
 
 /** 系统通知点击后 Rust 向前端 main webview 派发的事件名（与 desktop/src-tauri/src/notify.rs 一致） */
 export const DESKTOP_NOTIFY_ACTIVATED_EVENT = 'desktop://notify-activated'
@@ -41,9 +47,9 @@ export function desktop_tauri(): DesktopTauriApi | null {
   return (window as unknown as { __TAURI__?: DesktopTauriApi }).__TAURI__ ?? null
 }
 
-/** 是否运行在 Tauri 桌面壳内（只认 core.invoke，避免半初始化环境误判） */
+/** 是否运行在 Tauri 桌面壳内（#3：模块 API 或测试注入的全局桩都算） */
 export function is_desktop(): boolean {
-  return typeof desktop_tauri()?.core?.invoke === 'function'
+  return is_tauri_runtime()
 }
 
 /* -------------------------------------------------------------------------- */
@@ -85,9 +91,7 @@ export function normalize_task_id(value: unknown): string | null {
 export async function desktop_notify(
   request: DesktopNotifyRequest
 ): Promise<DesktopNotifyOutcome> {
-  const tauri = desktop_tauri()
-  const invoke = tauri?.core?.invoke
-  if (typeof invoke !== 'function') {
+  if (!is_desktop()) {
     return { delivered: false, reason: 'not-desktop' }
   }
 
@@ -102,7 +106,7 @@ export async function desktop_notify(
   if (task_id) args.task_id = task_id
 
   try {
-    const raw = await invoke.call(tauri?.core, 'desktop_notify', args)
+    const raw = await tauri_invoke('desktop_notify', args)
     const record = (raw ?? {}) as { delivered?: unknown; reason?: unknown }
     const delivered = record.delivered === true
     return {
@@ -240,9 +244,7 @@ export interface DesktopActionOutcome {
 export async function desktop_open_in_explorer(
   path: string
 ): Promise<DesktopActionOutcome> {
-  const tauri = desktop_tauri()
-  const invoke = tauri?.core?.invoke
-  if (typeof invoke !== 'function') {
+  if (!is_desktop()) {
     return { ok: false, reason: 'not-desktop' }
   }
   const trimmed = (path || '').trim()
@@ -250,7 +252,7 @@ export async function desktop_open_in_explorer(
     return { ok: false, reason: 'invalid', error: '路径为空' }
   }
   try {
-    await invoke.call(tauri?.core, 'open_in_explorer', { path: trimmed })
+    await tauri_invoke('open_in_explorer', { path: trimmed })
     return { ok: true, reason: 'opened' }
   } catch (err) {
     return { ok: false, reason: 'error', error: error_message(err) }
@@ -271,11 +273,9 @@ export async function desktop_open_preview_window(
   if (!trimmed) {
     return { ok: false, reason: 'invalid', error: '预览地址为空' }
   }
-  const tauri = desktop_tauri()
-  const invoke = tauri?.core?.invoke
-  if (typeof invoke === 'function') {
+  if (is_desktop()) {
     try {
-      await invoke.call(tauri?.core, 'open_preview_window', { url: trimmed, title })
+      await tauri_invoke('open_preview_window', { url: trimmed, title })
       return { ok: true, reason: 'opened' }
     } catch (err) {
       return { ok: false, reason: 'error', error: error_message(err) }
@@ -338,14 +338,13 @@ export function desktop_activation_target(payload: unknown): DesktopRouteTarget 
 export async function on_desktop_activation(
   handler: (activation: DesktopActivation) => void
 ): Promise<() => void> {
-  const listen = desktop_tauri()?.event?.listen
-  if (typeof listen !== 'function') return () => {}
+  if (!is_desktop()) return () => {}
   try {
-    const unlisten = await listen.call(desktop_tauri()?.event, DESKTOP_NOTIFY_ACTIVATED_EVENT, (event) => {
+    const unlisten = await tauri_listen(DESKTOP_NOTIFY_ACTIVATED_EVENT, (event) => {
       const activation = normalize_desktop_activation(event?.payload)
       if (activation.task_id) handler(activation)
     })
-    return typeof unlisten === 'function' ? (unlisten as () => void) : () => {}
+    return typeof unlisten === 'function' ? unlisten : () => {}
   } catch (err) {
     console.warn('[desktop] 订阅通知点击事件失败：', err)
     return () => {}

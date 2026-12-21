@@ -387,10 +387,13 @@ describe('K2-TAURI · 接线点静态门禁', () => {
     expect(store_src).toMatch(/desktop_notify\.notify\(/)
   })
 
-  it('桌面 API 只走 withGlobalTauri 的 __TAURI__，不新增 @tauri-apps/api 依赖', () => {
-    expect(api_src).toContain('__TAURI__')
+  it('桌面 API 经 @/api/tauri 模块桥接（#3：发布版关闭 withGlobalTauri）', () => {
+    const tauri_src = readFileSync('src/api/tauri.ts', 'utf8')
+    expect(api_src).toContain("from './tauri'")
     expect(api_src).toContain("'desktop_notify'")
-    expect(pkg.dependencies['@tauri-apps/api']).toBeUndefined()
-    expect(pkg.devDependencies['@tauri-apps/api']).toBeUndefined()
+    expect(tauri_src).toContain('@tauri-apps/api/core')
+    expect(tauri_src).toContain('@tauri-apps/api/event')
+    expect(tauri_src).toContain('@tauri-apps/api/window')
+    expect(pkg.dependencies['@tauri-apps/api']).toBeTruthy()
   })
 })

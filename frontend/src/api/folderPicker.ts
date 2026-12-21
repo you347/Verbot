@@ -25,7 +25,7 @@ export interface NativePickResult {
   path: string | null
 }
 
-/** 取原生 dialog 插件：优先 `window.__TAURI__.dialog`（withGlobalTauri），否则懒加载 npm 包 */
+/** 取原生 dialog 插件：兼容测试注入的 `window.__TAURI__.dialog` 桩，否则懒加载 `@tauri-apps/plugin-dialog`（发布版 #3 关闭 withGlobalTauri） */
 async function load_dialog(): Promise<NativeDialogApi | null> {
   const global_dialog = (
     window as unknown as { __TAURI__?: { dialog?: NativeDialogApi } }
