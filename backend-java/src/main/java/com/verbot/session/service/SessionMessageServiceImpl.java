@@ -104,6 +104,12 @@ public class SessionMessageServiceImpl implements SessionMessageService {
 
     private static final Set<String> COMMAND_MODES = Set.of("plan", "goal");
 
+    /** P0 权限语义：新顶层任务未指定权限时固定回落 workspace_write（不继承旧任务/全局危险值） */
+    static final String DEFAULT_NEW_TASK_PERMISSION = "workspace_write";
+
+    private static final Set<String> PERMISSION_MODES =
+            Set.of("read_only", "workspace_write", "auto", "danger_full_access");
+
     private static final String NO_PENDING_RUNTIME_MARKER = "HTTP 404";
 
     private final SessionMapper sessionMapper;
@@ -225,6 +231,7 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         String commandMode;
         boolean newTopLevelTask = false;
         if (latest != null && STATUS_WAITING_INPUT.equals(latest.getStatus())) {
+            // P0：等待输入 = 续写原任务，权限沿用原任务；请求里的 permission_mode 被忽略
             target = latest;
             action = ACTION_INPUT;
             commandMode = latest.getCommandMode();
@@ -470,9 +477,29 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         if (request != null) {
             create.setAttachments(request.getAttachments());
             create.setTokenBudget(request.getTokenBudget());
-            create.setPermissionMode(request.getPermissionMode());
         }
+        // P0：新顶层任务权限只认本次请求；空/缺省默认 workspace_write，不读取旧任务权限
+        create.setPermissionMode(resolveNewTaskPermissionMode(request));
         return create;
+    }
+
+    /**
+     * 解析新顶层任务的权限来源：
+     * - 请求显式携带且合法 → 采用（完全访问只作用于本次新任务，不落会话/后续任务）；
+     * - 空白/缺省（含 404 降级新开）→ 默认 workspace_write；
+     * - 非法枚举 → 40001 fail-closed。
+     */
+    private String resolveNewTaskPermissionMode(SessionMessageRequest request) {
+        String raw = request == null ? null : request.getPermissionMode();
+        if (!StringUtils.hasText(raw)) {
+            return DEFAULT_NEW_TASK_PERMISSION;
+        }
+        String mode = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!PERMISSION_MODES.contains(mode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "permission_mode 仅支持 read_only/workspace_write/auto/danger_full_access");
+        }
+        return mode;
     }
 
     private void updateSessionAfterMessage(long userId,

@@ -85,6 +85,11 @@ import {
 } from '@/api/task'
 import { ApiError } from '@/api/request'
 import { status_meta } from '@/utils/status'
+import {
+  DEFAULT_NEW_TASK_PERMISSION,
+  is_permission_mode,
+  sanitize_queue_permission
+} from '@/utils/permission'
 
 const route = useRoute()
 const router = useRouter()
@@ -317,26 +322,16 @@ const composer_workspace = ref('')
 /** 新建任务所属项目（2026-12-11）：工作区由项目派生，未选项目不允许发送 */
 const composer_project_id = ref<number | null>(null)
 const composer_mode = ref<'plan' | 'goal'>('goal')
-/** 新任务权限模式（手动 / 自动 / 完全访问）；仅新建任务时下发 */
-const composer_permission = ref<PermissionMode>('workspace_write')
-
-const PERMISSION_MODES: readonly PermissionMode[] = [
-  'read_only',
-  'workspace_write',
-  'auto',
-  'danger_full_access'
-]
-
 /**
- * 恢复任务创建时的权限模式。
- * 任务默认直接执行（goal）：不再把旧任务的 plan 模式带回输入条，
- * 避免旧会话的下一轮新任务又落回「计划确认」。任务详情仍是权限的权威来源。
+ * 本次任务权限草稿（手动审批 / 自动审批 / 完全访问 / 只读）。
+ * P0 权限语义：草稿只属于「下一次新建顶层任务」，默认 workspace_write；
+ * 打开历史任务、刷新或完成任务都不会把旧任务权限（尤其 danger_full_access）写回草稿。
  */
-function apply_task_composer_settings(task: TaskDetail): void {
-  const mode = task.permission_mode
-  if (mode && PERMISSION_MODES.includes(mode)) {
-    composer_permission.value = mode
-  }
+const composer_permission = ref<PermissionMode>(DEFAULT_NEW_TASK_PERMISSION)
+
+/** 每次进入新任务/新会话/选择任务时重置草稿，完全访问必须每次重新确认 */
+function reset_permission_draft(): void {
+  composer_permission.value = DEFAULT_NEW_TASK_PERMISSION
 }
 /** 输入条文本（可被空态建议胶囊预填） */
 const composer_text = ref('')
@@ -714,6 +709,21 @@ const composer_submit_label = computed(() => {
 /** 非终态：可停止 */
 const RUNNING_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying', 'paused']
 const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
+
+/**
+ * 当前未结束任务的实际权限（后端任务记录是唯一权威；旧任务未记录时为 null）。
+ * 只用于输入条只读展示，绝不回写 composer_permission 草稿。
+ */
+const active_task_permission = computed<PermissionMode | null>(() => {
+  const mode = task_store.current_task?.permission_mode
+  return is_permission_mode(mode) ? mode : null
+})
+
+/** 当前任务未终结（含 waiting_input / paused）→ 权限只读展示，不允许在输入条修改 */
+const permission_locked = computed(() => {
+  const task = task_store.current_task
+  return !!task && RUNNING_STATUSES.includes(String(task.status))
+})
 
 const can_stop = computed(() => {
   const task = task_store.current_task
@@ -1371,6 +1381,7 @@ async function load_all(): Promise<void> {
 /** 选择任务：拉详情 + 打开其所属会话（会话消息 + 会话内任务）+ Agent 详情 + 产出 */
 async function select_task(task_id: number): Promise<void> {
   stop_stop_confirm()
+  reset_permission_draft()
   selected_task_id.value = task_id
   error_message.value = ''
   stop_phase.value = 'idle'
@@ -1396,7 +1407,6 @@ async function select_task(task_id: number): Promise<void> {
   composer_workspace.value = task.workspace_path || ''
   composer_agent_id.value = task.agent_id
   composer_attachments.value = task.attachments ?? []
-  apply_task_composer_settings(task)
 
   await Promise.allSettled([
     session_store.openSession(task.session_id ?? `legacy-${task.id}`),
@@ -1432,6 +1442,7 @@ async function select_task(task_id: number): Promise<void> {
  */
 async function open_session_route(session_id: string): Promise<void> {
   if (!session_id) return
+  reset_permission_draft()
   stop_stop_confirm()
   stop_task_poll()
   error_message.value = ''
@@ -1462,10 +1473,7 @@ async function open_session_route(session_id: string): Promise<void> {
     agent_store.fetchAgentDetail(latest.agent_id),
     load_outputs()
   ])
-  const latest_detail = task_store.current_task
-  if (latest_detail && latest_detail.id === latest.id) {
-    apply_task_composer_settings(latest_detail)
-  }
+  // P0：历史/旧会话的权限只作为该任务的事实展示，不写入下一次新任务的权限草稿
   if (TERMINAL_STATUSES.includes(String(latest.status))) {
     stop_task_poll()
   } else {
@@ -1479,8 +1487,9 @@ function start_new_task(): void {
   stop_task_poll()
   selected_task_id.value = null
   task_store.current_task = null
-  // 新任务默认直接执行（goal），不再进入计划确认
+  // 新任务默认直接执行（goal），不再进入计划确认；权限草稿每次回到手动审批
   composer_mode.value = 'goal'
+  reset_permission_draft()
   // 新聊天区 = 新会话：清空 stores/session 的当前会话与消息/任务，第一次提交时生成 session_id
   session_store.reset_current()
   composer_text.value = ui.composer_prefill || ''
@@ -1594,6 +1603,7 @@ async function handle_submit(text: string): Promise<void> {
     const task = task_store.current_task
     submitting.value = true
     try {
+      // 等待输入续写 = 原任务继续执行，不新建任务、不改变原任务权限（后端会忽略任何 permission_mode）
       await submitTaskInput(task.id, { content: text, input_type: 'text' }, { silent: true })
       ElMessage.success('已回复，等待 Agent 继续执行')
       await task_store.fetchTaskDetail(task.id).catch(() => undefined)
@@ -1646,6 +1656,10 @@ async function handle_submit(text: string): Promise<void> {
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
     accepted = true
+    if (data.action === 'created') {
+      // 新任务已受理：权限草稿立刻回到默认，下一次新任务不会沿用本次完全访问
+      reset_permission_draft()
+    }
     if (optimistic) {
       const key = optimistic.client_id ?? optimistic.id
       // 服务端确认只做 task_id / id 映射，不重建数组、不重排
@@ -1960,11 +1974,17 @@ function build_outbox_payload(text: string): QueuePayload {
     workspace: composer_workspace.value,
     model: composer_agent_id.value != null ? `agent:${composer_agent_id.value}` : '',
     mode: composer_mode.value,
-    permission: 'default'
+    permission: 'default',
+    // P0：入队即固化非危险权限快照；danger_full_access 永不进入队列（降级为手动审批）
+    permission_mode: sanitize_queue_permission(composer_permission.value)
   }
 }
 
 function enqueue_outbox(text: string): void {
+  // 完全访问不随队列自动继承：即使草稿/当前任务是完全访问，排队项也只按手动审批执行
+  const danger_downgraded =
+    composer_permission.value === 'danger_full_access' ||
+    (permission_locked.value && active_task_permission.value === 'danger_full_access')
   const result = queue_store.enqueue(build_outbox_payload(text))
   if (!result.ok) {
     ElMessage.warning(result.reason || '入队失败')
@@ -1973,6 +1993,14 @@ function enqueue_outbox(text: string): void {
   // 发送被接受后清内容；偏好（agent/工作区/模式）保留
   composer_text.value = ''
   composer_attachments.value = []
+  if (danger_downgraded) {
+    ElMessage.warning(
+      result.duplicate
+        ? '该消息已在队列中；完全访问不随队列继承，本条将按「手动审批」创建新任务'
+        : `已加入队列（第 ${result.item?.seq ?? 1} 条）；完全访问不随队列继承，本条将按「手动审批」创建新任务`
+    )
+    return
+  }
   ElMessage.success(
     result.duplicate
       ? '该消息已在队列中'
@@ -2009,11 +2037,14 @@ function on_queue_restore(item: QueueItem): void {
     workspace: composer_workspace.value,
     model: composer_agent_id.value != null ? `agent:${composer_agent_id.value}` : '',
     mode: composer_mode.value,
-    permission: 'default' as const
+    permission: 'default' as const,
+    permission_mode: sanitize_queue_permission(composer_permission.value)
   }
   const merged = mergeIntoComposer(current, [item])
   composer_text.value = merged.text
   composer_attachments.value = merged.meta.attachments
+  // 撤回恢复只恢复非危险权限（danger 已由 sanitize 清洗，永远不会回到草稿）
+  composer_permission.value = sanitize_queue_permission(merged.meta.permission_mode)
   // 会话已锁定 Agent/工作区：以会话值为准（SE-2 §7.1）
   if (chat_session_id.value == null) {
     composer_workspace.value = merged.meta.workspace
@@ -2044,7 +2075,8 @@ async function flush_outbox(): Promise<void> {
       agent_id: decode_agent_id(payload.model) ?? composer_agent_id.value,
       command_mode: payload.mode,
       workspace_path: payload.workspace || composer_workspace.value,
-      permission_mode: composer_permission.value,
+      // P0：flush 只认入队时固化的非危险权限快照，绝不读取 flush 时的输入框草稿
+      permission_mode: sanitize_queue_permission(payload.permission_mode),
       attachments: attachments.length ? attachments : null
     })
     // CAS 用发送前 version：期间被 recall/drop 则失败，但不回滚已发送事实
@@ -2231,6 +2263,8 @@ watch(
             v-model:workspace_path="composer_workspace"
             v-model:mode="composer_mode"
             v-model:permission_mode="composer_permission"
+            :current_permission_mode="active_task_permission"
+            :permission_locked="permission_locked"
             v-model:text="composer_text"
             :agents="agent_options"
             :task_id="selected_task_id"
@@ -2517,6 +2551,8 @@ watch(
             v-model:workspace_path="composer_workspace"
             v-model:mode="composer_mode"
             v-model:permission_mode="composer_permission"
+            :current_permission_mode="active_task_permission"
+            :permission_locked="permission_locked"
             v-model:text="composer_text"
             :agents="agent_options"
             :task_id="selected_task_id"

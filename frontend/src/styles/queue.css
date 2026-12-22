@@ -122,6 +122,16 @@
   color: var(--text, #ececec);
 }
 
+.se-queue-bar__perm {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-2, rgba(255, 255, 255, 0.06));
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .se-queue-bar__badge {
   flex: none;
   padding: 1px 8px;

@@ -16,6 +16,7 @@
 import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { Attachment, CommandMode } from '@/api/task'
+import { sanitize_queue_permission, type SafePermissionMode } from '@/utils/permission'
 
 /* ------------------------------ 类型（SE-7F / SE-2 冻结口径） ------------------------------ */
 
@@ -56,7 +57,13 @@ export interface QueuePayload {
   /** 现状客户端编码 'agent:{id}'（SE-2 §2.2），空串=未选择 */
   model: string
   mode: QueueMode
+  /** 旧字段（steer 线格式兼容）：与任务级 PermissionMode 语义不同，不用于新任务权限 */
   permission: QueuePermission
+  /**
+   * P0 权限语义快照：flush 创建新顶层任务时实际下发的权限。
+   * 只允许非危险权限；缺失/danger 在 clone 时一律清洗为 workspace_write。
+   */
+  permission_mode?: SafePermissionMode
 }
 
 /** 队列项：queueId 稳定 id（禁数组 index）；seq 与 injectedAt 分离（steer 乱序取，injectedAt 记实际注入步） */
@@ -198,7 +205,8 @@ function clone_payload(payload: QueuePayload): QueuePayload {
     permission:
       payload.permission === 'auto' || payload.permission === 'ask'
         ? payload.permission
-        : 'default'
+        : 'default',
+    permission_mode: sanitize_queue_permission(payload.permission_mode)
   }
 }
 
@@ -592,6 +600,8 @@ export interface ComposerDraftLike {
   model: string
   mode: QueueMode
   permission: QueuePermission
+  /** 非危险任务权限快照（撤回恢复只允许该范围） */
+  permission_mode: SafePermissionMode
 }
 
 export interface ComposerMergeMeta {
@@ -603,6 +613,7 @@ export interface ComposerMergeMeta {
   model: string
   mode: QueueMode
   permission: QueuePermission
+  permission_mode: SafePermissionMode
 }
 
 export interface MergeResult {
@@ -623,7 +634,8 @@ export function empty_composer_draft(): ComposerDraftLike {
     workspace: '',
     model: '',
     mode: 'goal',
-    permission: 'default'
+    permission: 'default',
+    permission_mode: 'workspace_write'
   }
 }
 
@@ -688,7 +700,8 @@ export function mergeIntoComposer(
         workspace: draft.workspace,
         model: draft.model,
         mode: draft.mode,
-        permission: draft.permission
+        permission: draft.permission,
+        permission_mode: sanitize_queue_permission(draft.permission_mode)
       },
       strategy: 'noop',
       mergedClientMessageIds: []
@@ -719,7 +732,8 @@ export function mergeIntoComposer(
         workspace: payload.workspace,
         model: payload.model,
         mode: payload.mode,
-        permission: payload.permission
+        permission: payload.permission,
+        permission_mode: sanitize_queue_permission(payload.permission_mode)
       },
       strategy: 'fill',
       mergedClientMessageIds: unique.map((i) => i.clientMessageId)
@@ -745,7 +759,8 @@ export function mergeIntoComposer(
       workspace: draft.workspace,
       model: draft.model,
       mode: draft.mode,
-      permission: draft.permission
+      permission: draft.permission,
+      permission_mode: sanitize_queue_permission(draft.permission_mode)
     },
     strategy: 'append',
     mergedClientMessageIds: unique.map((i) => i.clientMessageId)

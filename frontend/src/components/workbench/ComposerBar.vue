@@ -41,7 +41,9 @@ import MetalSendButton from '@/components/effects/MetalSendButton.vue'
 import ContextBudgetSlider from '@/components/workbench/ContextBudgetSlider.vue'
 import ModelArcPickerHost from '@/components/workbench/ModelArcPickerHost.vue'
 import ArcSelect from '@/components/workbench/ArcSelect.vue'
+import PermissionMenu from '@/components/workbench/PermissionMenu.vue'
 import ThinkingLevelSliderHost from '@/components/workbench/ThinkingLevelSliderHost.vue'
+import { apply_permission_choice } from '@/utils/permission'
 
 const props = withDefaults(
   defineProps<{
@@ -113,6 +115,10 @@ const props = withDefaults(
     compact_disabled?: boolean
     /** 压缩禁用原因（按钮 title 与旁注） */
     compact_hint?: string
+    /** 当前未结束任务的实际权限（后端任务记录；运行中只读展示） */
+    current_permission_mode?: PermissionMode | null
+    /** 当前任务未结束（含 waiting_input）：权限只读，不允许在输入条修改 */
+    permission_locked?: boolean
   }>(),
   {
     disabled: false,
@@ -132,7 +138,9 @@ const props = withDefaults(
     compact_hint: '',
     context_window: 128_000,
     models: () => [],
-    task_id: null
+    task_id: null,
+    current_permission_mode: null,
+    permission_locked: false
   }
 )
 
@@ -164,7 +172,7 @@ const model_id = defineModel<number | null>('model_id', { default: null })
 const max_context_tokens = defineModel<number | null>('max_context_tokens', { default: null })
 const workspace_path = defineModel<string>('workspace_path', { default: '' })
 const mode = defineModel<'plan' | 'goal'>('mode', { default: 'goal' })
-/** 新任务权限模式：手动确认 / 自动执行 / 完全访问（会话续写时忽略） */
+/** 本次任务权限草稿（默认手动审批；运行中任务权限用 current_permission_mode 只读展示） */
 const permission_mode = defineModel<PermissionMode>('permission_mode', {
   default: 'workspace_write'
 })
@@ -203,13 +211,6 @@ const model_title = computed(() => {
 
 /* --------------------------- Agent / 权限（弧形选择） --------------------------- */
 
-/** 权限模式选项：与输入条弧形选择器共用一份文案 */
-const PERMISSION_OPTIONS: { value: PermissionMode; label: string }[] = [
-  { value: 'workspace_write', label: '手动确认' },
-  { value: 'auto', label: '自动执行' },
-  { value: 'danger_full_access', label: '完全访问' }
-]
-
 const agent_arc_options = computed(() =>
   props.agents.map((agent) => ({ value: String(agent.id), label: agent.name }))
 )
@@ -218,10 +219,32 @@ const current_agent_name = computed(
   () => props.agents.find((agent) => agent.id === agent_id.value)?.name ?? '选择 Agent'
 )
 
-const permission_label = computed(
-  () =>
-    PERMISSION_OPTIONS.find((item) => item.value === permission_mode.value)?.label ?? '权限模式'
+/**
+ * 权限菜单展示值：
+ * - 当前任务未结束 → 只读展示后端任务记录的真实权限；
+ * - 新任务 / 已结束会话 → 展示本次任务权限草稿。
+ */
+const permission_menu_value = computed<PermissionMode>(() =>
+  props.permission_locked && props.current_permission_mode
+    ? props.current_permission_mode
+    : permission_mode.value
 )
+
+const permission_unknown = computed(
+  () => props.permission_locked && !props.current_permission_mode
+)
+
+/** 输入条脚注的权限提示：与实际权限语义一致，避免完全访问时仍写「逐步确认」 */
+const permission_note = computed(() => {
+  if (props.permission_locked) {
+    return permission_menu_value.value === 'danger_full_access'
+      ? '当前任务为完全访问（不经审批），仅本任务生效'
+      : '当前任务权限运行中不可修改，继续回答沿用原权限'
+  }
+  return permission_menu_value.value === 'danger_full_access'
+    ? '完全访问仅本次任务生效，高风险操作不经审批'
+    : '高风险操作会逐步确认'
+})
 
 function on_agent_pick(value: string): void {
   const next = Number(value)
@@ -475,20 +498,18 @@ function clear_ws(): void {
 
 /* ------------------------------ 权限模式 ------------------------------ */
 
-/** 切换权限模式：完全访问需二次确认，取消则保持原值 */
-async function on_permission_pick(value: string): Promise<void> {
-  const next = value as PermissionMode
-  if (next === 'danger_full_access') {
-    try {
-      await ElMessageBox.confirm(
-        '完全访问允许 Agent 在本机执行读写命令，受保护路径仍会拒绝。确定仅对本次新任务开启？',
-        '开启完全访问',
-        { type: 'warning', confirmButtonText: '开启', cancelButtonText: '取消' }
-      )
-    } catch {
-      return
-    }
-  }
+/** 切换本次任务权限：完全访问每次单独确认，取消则保持原值 */
+async function on_permission_pick(value: PermissionMode): Promise<void> {
+  const next = await apply_permission_choice(
+    permission_mode.value,
+    value,
+    (message, title) =>
+      ElMessageBox.confirm(message, title, {
+        type: 'warning',
+        confirmButtonText: '开启',
+        cancelButtonText: '取消'
+      })
+  )
   permission_mode.value = next
 }
 
@@ -1553,17 +1574,12 @@ onMounted(() => {
           <span class="plan-chip__x" aria-hidden="true">×</span>
         </button>
 
-        <!-- 权限模式：与模型 / Agent 同款弧形选择器；完全访问用警示色 -->
-        <ArcSelect
-          class="perm-pick"
-          :model-value="permission_mode"
-          :options="PERMISSION_OPTIONS"
-          :label="permission_label"
-          aria_label="权限模式"
-          title="新任务权限模式（会话续写时沿用原任务）"
-          :tone="permission_mode === 'danger_full_access' ? 'danger' : 'default'"
-          align="right"
-          @change="on_permission_pick"
+        <!-- 权限模式：评审图格式菜单；运行中只读展示当前任务实际权限 -->
+        <PermissionMenu
+          :model-value="permission_menu_value"
+          :locked="permission_locked"
+          :unknown="permission_unknown"
+          @select="on_permission_pick"
         />
       </div>
     </div>
@@ -1596,7 +1612,7 @@ onMounted(() => {
 
     <!-- 脚注：真实提示（不是装饰文案）；空态补快捷键，会话态只留当前语义 -->
     <p class="composer__foot">
-      {{ foot_lead }}<span v-if="foot_lead" class="composer__foot-note"> · </span><span class="composer__foot-note">高风险操作会逐步确认</span>
+      {{ foot_lead }}<span v-if="foot_lead" class="composer__foot-note"> · </span><span class="composer__foot-note">{{ permission_note }}</span>
     </p>
 
     <input
@@ -3024,6 +3040,7 @@ onMounted(() => {
   .composer__left :deep(.arc-select__btn),
   .composer__left .model-picker__btn,
   .composer__meta :deep(.arc-select__btn),
+  .composer__meta :deep(.perm-trigger),
   .ws-chip,
   .plan-chip {
     height: 40px;

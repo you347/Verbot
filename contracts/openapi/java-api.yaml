@@ -13015,7 +13015,10 @@ components:
             - workspace_write
             - auto
             - danger_full_access
-          description: 新开任务时的权限模式（可选；空 = 全局默认；会话续写时忽略）
+          description: |
+            新开任务时的权限模式（可选）。
+            P0 权限语义收敛：空 = 默认 workspace_write；等待输入续写（action=input）时服务端忽略该字段并沿用原任务权限；
+            danger_full_access 仅对本次新任务生效，不继承到后续任务或排队消息（前端队列快照只允许非危险权限）。
         attachments:
           type: array
           nullable: true

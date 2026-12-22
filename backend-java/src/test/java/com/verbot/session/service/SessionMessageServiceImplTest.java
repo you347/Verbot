@@ -227,6 +227,10 @@ class SessionMessageServiceImplTest {
         assertEquals(100L, data.getTaskId());
         assertEquals("executing", data.getStatus());
         verify(taskService).execute(USER_ID, 100L);
+
+        ArgumentCaptor<TaskCreateRequest> createCaptor = ArgumentCaptor.forClass(TaskCreateRequest.class);
+        verify(taskService).create(eq(USER_ID), createCaptor.capture());
+        assertEquals("workspace_write", createCaptor.getValue().getPermissionMode());
     }
 
     @Test
@@ -329,6 +333,84 @@ class SessionMessageServiceImplTest {
     }
 
     @Test
+    @DisplayName("waiting_input 续写：请求携带其他权限也被忽略，沿用原任务权限")
+    void send_waitingInputIgnoresRequestedPermission() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        Task waiting = waitingInputTask(70L, "plan");
+        waiting.setPermissionMode("danger_full_access");
+        when(taskMapper.selectOne(any())).thenReturn(waiting);
+
+        SessionMessageRequest request = textRequest("继续");
+        request.setPermissionMode("read_only");
+
+        SessionMessageData data = service.send(USER_ID, SESSION_ID, request);
+
+        assertEquals("input", data.getAction());
+        assertEquals(70L, data.getTaskId());
+        assertEquals("danger_full_access", waiting.getPermissionMode());
+        verify(taskService).replyInput(eq(USER_ID), eq(70L), any(TaskInputRequest.class));
+        verify(taskService, never()).create(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("已结束会话发新任务：未指定权限默认 workspace_write，不继承旧任务完全访问")
+    void send_afterTerminalDangerTaskDefaultsWorkspaceWrite() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        Task done = task(70L, "done");
+        done.setPermissionMode("danger_full_access");
+        when(taskMapper.selectOne(any())).thenReturn(done);
+        when(taskService.create(eq(USER_ID), any(TaskCreateRequest.class)))
+                .thenReturn(new TaskCreateData(71L, "created", LocalDateTime.now()));
+        when(taskMapper.selectById(71L)).thenReturn(task(71L, "created"));
+
+        SessionMessageRequest request = textRequest("下一条");
+        request.setCommandMode("goal");
+
+        service.send(USER_ID, SESSION_ID, request);
+
+        ArgumentCaptor<TaskCreateRequest> captor = ArgumentCaptor.forClass(TaskCreateRequest.class);
+        verify(taskService).create(eq(USER_ID), captor.capture());
+        assertEquals("workspace_write", captor.getValue().getPermissionMode());
+    }
+
+    @Test
+    @DisplayName("新任务显式选择完全访问：仅本次请求下发 danger_full_access")
+    void send_newTaskExplicitDangerPermissionPassedThrough() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(task(70L, "done"));
+        when(taskService.create(eq(USER_ID), any(TaskCreateRequest.class)))
+                .thenReturn(new TaskCreateData(72L, "created", LocalDateTime.now()));
+        when(taskMapper.selectById(72L)).thenReturn(task(72L, "created"));
+
+        SessionMessageRequest request = textRequest("完全访问一次");
+        request.setCommandMode("goal");
+        request.setPermissionMode("DANGER_FULL_ACCESS");
+
+        service.send(USER_ID, SESSION_ID, request);
+
+        ArgumentCaptor<TaskCreateRequest> captor = ArgumentCaptor.forClass(TaskCreateRequest.class);
+        verify(taskService).create(eq(USER_ID), captor.capture());
+        assertEquals("danger_full_access", captor.getValue().getPermissionMode());
+    }
+
+    @Test
+    @DisplayName("新任务权限模式非法 → 40001，不创建任务")
+    void send_newTaskInvalidPermissionRejected() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(task(70L, "done"));
+
+        SessionMessageRequest request = textRequest("非法权限");
+        request.setCommandMode("goal");
+        request.setPermissionMode("root_everything");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskService, never()).create(anyLong(), any());
+    }
+
+    @Test
     @DisplayName("最新任务已终态 → 同会话新开任务，task_count +1")
     void send_afterTerminalTaskCreatesNew() {
         when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
@@ -375,7 +457,9 @@ class SessionMessageServiceImplTest {
     void send_replyInput404DegradesToNewTask() {
         Session session = session("active", 70L);
         when(sessionMapper.selectOne(any())).thenReturn(session);
-        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+        Task waiting = waitingInputTask(70L, "plan");
+        waiting.setPermissionMode("danger_full_access");
+        when(taskMapper.selectOne(any())).thenReturn(waiting);
         doThrow(new BusinessException(ResultCode.INTERNAL_ERROR,
                 "调用 Python 失败：POST /api/v1/tasks/70/input 返回 HTTP 404"))
                 .when(taskService).replyInput(eq(USER_ID), eq(70L), any(TaskInputRequest.class));
@@ -386,7 +470,10 @@ class SessionMessageServiceImplTest {
 
         service.send(USER_ID, SESSION_ID, textRequest("继续"));
 
-        verify(taskService).create(eq(USER_ID), any(TaskCreateRequest.class));
+        ArgumentCaptor<TaskCreateRequest> createCaptor = ArgumentCaptor.forClass(TaskCreateRequest.class);
+        verify(taskService).create(eq(USER_ID), createCaptor.capture());
+        // 404 降级是新顶层任务：默认 workspace_write，不继承原任务 danger_full_access
+        assertEquals("workspace_write", createCaptor.getValue().getPermissionMode());
         verify(taskService).execute(USER_ID, 80L);
     }
 

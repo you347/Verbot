@@ -209,11 +209,15 @@ describe('工作区选择卡 · 前端接线', () => {
 
   it('新建任务可选择权限模式并随消息下发', () => {
     const composer = read('frontend', 'src', 'components', 'workbench', 'ComposerBar.vue')
+    const menu = read('frontend', 'src', 'components', 'workbench', 'PermissionMenu.vue')
+    const permission = read('frontend', 'src', 'utils', 'permission.ts')
     expect(composer).toContain("defineModel<PermissionMode>('permission_mode'")
-    for (const label of ['手动确认', '自动执行', '完全访问']) {
-      expect(composer).toContain(label)
+    expect(composer).toContain('PermissionMenu')
+    expect(menu).toContain('如何批准 Agent 的操作？')
+    for (const label of ['手动审批', '自动审批', '完全访问']) {
+      expect(permission).toContain(label)
     }
-    expect(composer).toContain('danger_full_access')
+    expect(permission).toContain('danger_full_access')
     const dashboard = read('frontend', 'src', 'views', 'Dashboard.vue')
     expect(dashboard).toContain('permission_mode: composer_permission.value')
     expect(dashboard).toContain('v-model:permission_mode="composer_permission"')

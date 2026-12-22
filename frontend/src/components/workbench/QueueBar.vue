@@ -20,6 +20,7 @@ import {
   type QueueItem
 } from '@/stores/messageQueue'
 import { steer_bridge, STEER_PENDING_NOTE } from '@/utils/steerBridge'
+import { permission_label, sanitize_queue_permission } from '@/utils/permission'
 import '@/styles/queue.css'
 
 const props = withDefaults(
@@ -336,6 +337,11 @@ function item_text(item: QueueItem): string {
   return '（空消息）'
 }
 
+/** P0：队列项固化的非危险任务权限（flush 创建新任务时实际下发） */
+function item_permission_label(item: QueueItem): string {
+  return permission_label(sanitize_queue_permission(item.payload.permission_mode))
+}
+
 /** run fail/cancel → 保留 queued 并提示「任务已停止，N 条待发送」+ 手动继续 */
 const run_failed = computed(() =>
   ['error', 'failed', 'cancelled'].includes(String(props.run_status ?? ''))
@@ -390,6 +396,10 @@ const run_stopped_notice = computed(() =>
         <span class="se-queue-bar__text" :title="item.payload.text || '（仅附件）'">{{
           item_text(item)
         }}</span>
+        <span
+          class="se-queue-bar__perm"
+          :title="`新任务权限：${item_permission_label(item)}（完全访问不随队列继承）`"
+        >{{ item_permission_label(item) }}</span>
 
         <span
           v-if="item.status === 'steering' && item.pending"

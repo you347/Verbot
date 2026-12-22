@@ -91,6 +91,7 @@ declare module 'vue' {
     OutputPreview: typeof import('./components/OutputPreview.vue')['default']
     PageHeader: typeof import('./components/pages/PageHeader.vue')['default']
     ParticleField: typeof import('./components/ParticleField.vue')['default']
+    PermissionMenu: typeof import('./components/workbench/PermissionMenu.vue')['default']
     PetActionPanel: typeof import('./components/pet/PetActionPanel.vue')['default']
     PetSizeMenu: typeof import('./components/pet/PetSizeMenu.vue')['default']
     PetStage: typeof import('./components/pet/PetStage.vue')['default']

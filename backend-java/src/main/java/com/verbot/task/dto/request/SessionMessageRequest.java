@@ -40,7 +40,11 @@ public class SessionMessageRequest {
     /** 可选 token 预算；为空时取用户设置里的默认预算。 */
     private Integer tokenBudget;
 
-    /** 新开任务时的权限模式；空 = 全局默认。 */
+    /**
+     * 新开任务时的权限模式（P0 权限语义收敛）：
+     * 空 = 新任务默认 workspace_write；等待输入续写（action=input）时服务端忽略该字段，
+     * 沿用原任务权限，不继承上一任务的完全访问。
+     */
     private String permissionMode;
 
     public String getContent() {
