@@ -25,6 +25,9 @@ import EmptyState from '@/components/EmptyState.vue'
 import Skeleton from '@/components/Skeleton.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
+import { is_desktop } from '@/api/desktop'
+import { pick_directory_native } from '@/api/folderPicker'
+import { resolveWorkspace } from '@/api/workspace'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
 import SwitchHost from '@/components/ui/SwitchHost.vue'
@@ -92,6 +95,26 @@ const comm_permissions_text = ref('')
 
 /** 工作区目录树选择器显隐 */
 const ws_picker_open = ref(false)
+
+/** 桌面端打开系统文件夹选择器；浏览器端回退目录树 */
+async function pick_agent_workspace(): Promise<void> {
+  if (is_desktop()) {
+    const native = await pick_directory_native('选择工作文件夹')
+    if (!native.ok) {
+      ElMessage.error('系统文件夹选择器不可用，请重启桌面端后重试')
+      return
+    }
+    if (!native.path) return
+    try {
+      const resolved = await resolveWorkspace(native.path)
+      form.workspace_path = resolved?.normalized_path || native.path
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '文件夹路径校验失败')
+    }
+    return
+  }
+  ws_picker_open.value = true
+}
 
 const form = reactive<AgentCreateRequest>({
   name: '',
@@ -925,7 +948,7 @@ async function handle_remove(): Promise<void> {
         <el-form-item label="工作区路径">
           <div class="ws-field">
             <el-input v-model="form.workspace_path" placeholder="Agent 可访问的工作区绝对路径" />
-            <el-button @click="ws_picker_open = true">浏览…</el-button>
+            <el-button @click="pick_agent_workspace">浏览…</el-button>
           </div>
         </el-form-item>
         <div class="ag-form-row">

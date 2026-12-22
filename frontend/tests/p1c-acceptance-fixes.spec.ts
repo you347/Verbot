@@ -18,6 +18,8 @@ const TRACKER = read('src/react/tracker/TaskTrackerZone.tsx')
 const CHANGE_MAPPING = read('src/react/chat/changeMapping.ts')
 const VOICE_AVATAR = read('src/components/VoiceAvatar.vue')
 const ROUTER = read('src/router/index.ts')
+const PROJECT_FORM = read('src/components/shell/ProjectFormDialog.vue')
+const AGENTS_PAGE = read('src/views/Agents.vue')
 const TAURI_LIB = read('../desktop/src-tauri/src/lib.rs')
 
 describe('P1-C 验收修复门禁', () => {
@@ -74,5 +76,14 @@ it('终态变更证据竞态：有写步骤时失效缓存重试，避免把 no_
     expect(ROUTER).toContain('existing_workspace_id')
     expect(ROUTER).toContain('complete_onboarding({ default_permission: \'workspace_write\', project_id: existing_id })')
     expect(ROUTER).toContain('!p.is_inbox && !p.archived')
+  })
+
+
+  it('桌面端选择工作目录走系统原生文件夹选择器（资源管理器），浏览器才回退目录树', () => {
+    expect(PROJECT_FORM).toContain("if (is_desktop())")
+    expect(PROJECT_FORM).toContain("pick_directory_native('选择文件夹')")
+    expect(AGENTS_PAGE).toContain('async function pick_agent_workspace')
+    expect(AGENTS_PAGE).toContain("pick_directory_native('选择工作文件夹')")
+    expect(AGENTS_PAGE).toContain('@click="pick_agent_workspace"')
   })
 })

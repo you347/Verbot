@@ -20,6 +20,9 @@ import type {
   ProjectUpdateRequest
 } from '@/api/projects'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
+import { is_desktop } from '@/api/desktop'
+import { pick_directory_native } from '@/api/folderPicker'
+import { resolveWorkspace } from '@/api/workspace'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -143,9 +146,29 @@ function on_folder_selected(path: string): void {
   }
 }
 
-function open_picker(): void {
+async function open_picker(): Promise<void> {
   if (folders.value.length >= MAX_FOLDERS) {
     ElMessage.warning(`最多关联 ${MAX_FOLDERS} 个文件夹`)
+    return
+  }
+  // 桌面端：打开系统资源管理器（原生文件夹选择器），与工作区选择保持一致；
+  // 浏览器端拿不到宿主绝对路径，才回退服务端目录树。
+  if (is_desktop()) {
+    const native = await pick_directory_native('选择文件夹')
+    if (!native.ok) {
+      ElMessage.error('系统文件夹选择器不可用，请重启桌面端后重试')
+      return
+    }
+    if (!native.path) return
+    let path = native.path
+    try {
+      const resolved = await resolveWorkspace(path)
+      if (resolved?.normalized_path) path = resolved.normalized_path
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '文件夹路径校验失败')
+      return
+    }
+    on_folder_selected(path)
     return
   }
   picker_initial.value = primary_folder.value?.path ?? ''
