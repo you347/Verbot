@@ -16,6 +16,9 @@ const CLARIFY = read('src/components/workbench/ClarifyCard.vue')
 const CONVERSATION = read('src/components/workbench/ConversationPanel.vue')
 const TRACKER = read('src/react/tracker/TaskTrackerZone.tsx')
 const CHANGE_MAPPING = read('src/react/chat/changeMapping.ts')
+const VOICE_AVATAR = read('src/components/VoiceAvatar.vue')
+const ROUTER = read('src/router/index.ts')
+const TAURI_LIB = read('../desktop/src-tauri/src/lib.rs')
 
 describe('P1-C 验收修复门禁', () => {
   it('断网：wsSyncState 暴露 browser_offline，监听 offline/online，离线时归零重连', () => {
@@ -59,5 +62,17 @@ it('终态变更证据竞态：有写步骤时失效缓存重试，避免把 no_
     expect(TRACKER).toContain('fixed_by_same_path')
     expect(TRACKER).toContain('attention_failed_count')
     expect(TRACKER).toContain('已修复')
+  })
+
+  it('桌宠 Live2D：关闭 PIXI 性能告警门槛并启用 SwiftShader，软件 WebGL 下可加载', () => {
+    expect(VOICE_AVATAR).toContain('FAIL_IF_MAJOR_PERFORMANCE_CAVEAT = false')
+    expect(TAURI_LIB).toContain('--enable-unsafe-swiftshader')
+    expect(TAURI_LIB).toContain('--disable-gpu --disable-gpu-compositing --enable-unsafe-swiftshader')
+  })
+
+  it('老用户不再被引导拦住：已有非 inbox 工作区时路由守卫自动补记引导完成', () => {
+    expect(ROUTER).toContain('existing_workspace_id')
+    expect(ROUTER).toContain('complete_onboarding({ default_permission: \'workspace_write\', project_id: existing_id })')
+    expect(ROUTER).toContain('!p.is_inbox && !p.archived')
   })
 })

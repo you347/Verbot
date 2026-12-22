@@ -946,6 +946,17 @@ async function boot(): Promise<void> {
     ).PIXI?.live2d
     if (!pixi || !live2d) throw new Error('Live2D 运行时未就绪')
 
+    /**
+     * 2026-12-22 实机修复（桌宠降级为静态图）：桌面壳默认以 --disable-gpu 启动 WebView2，
+     * 浏览器此时只能走 SwiftShader 软件 WebGL；PIXI 默认 FAIL_IF_MAJOR_PERFORMANCE_CAVEAT=true
+     * 会把软件渲染视为"重大性能缺陷"而直接判定 WebGL unsupported → 加载失败降级。
+     * 明确关闭该门槛后再创建 Application，Live2D 才能在软件 WebGL 下正常渲染。
+     */
+    const pixi_settings = (
+      window as unknown as { PIXI?: { settings?: { FAIL_IF_MAJOR_PERFORMANCE_CAVEAT?: boolean } } }
+    ).PIXI?.settings
+    if (pixi_settings) pixi_settings.FAIL_IF_MAJOR_PERFORMANCE_CAVEAT = false
+
     const a = new pixi.Application({
       backgroundAlpha: 0,
       transparent: true,

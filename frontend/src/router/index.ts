@@ -14,7 +14,8 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { pinia } from '@/stores/pinia'
 import { useAuthStore } from '@/stores/auth'
 import { parse_task_deep_link } from '@/api/desktop'
-import { is_onboarding_completed } from '@/utils/onboarding'
+import { listProjects } from '@/api/projects'
+import { complete_onboarding, is_onboarding_completed } from '@/utils/onboarding'
 import AppLayout from '@/components/AppLayout.vue'
 
 /** 应用标题后缀 */
@@ -325,6 +326,21 @@ const router = createRouter({
   routes
 })
 
+/**
+ * 老用户已有非 inbox 工作区时补记引导完成并返回其项目 ID。
+ * 引导完成标记只存 localStorage，WebView2 数据目录重置/清缓存会丢失；
+ * 只要账号下已有工作区，就视为已配置过，避免重复进入首次引导。
+ */
+let workspace_probe: Promise<number | null> | null = null
+async function existing_workspace_id(): Promise<number | null> {
+  if (!workspace_probe) {
+    workspace_probe = listProjects()
+      .then((list) => list.find((p) => !p.is_inbox && !p.archived)?.id ?? null)
+      .catch(() => null)
+  }
+  return workspace_probe
+}
+
 router.beforeEach(async (to) => {
   // meta.requiresAuth 缺省视为需要登录（子路由继承父级 meta）
   const requiresAuth = to.meta.requiresAuth !== false
@@ -336,6 +352,18 @@ router.beforeEach(async (to) => {
 
   if (requiresAuth && !token) {
     return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  // 老用户自动补记引导完成：localStorage 丢失（清缓存/WebView2 数据重置）后不重复弹首次引导
+  if (
+    token &&
+    !is_onboarding_completed() &&
+    !to.path.startsWith('/settings') &&
+    !['pet', 'preview', 'beui'].includes(String(to.name ?? ''))
+  ) {
+    const existing_id = await existing_workspace_id()
+    if (existing_id != null) {
+      complete_onboarding({ default_permission: 'workspace_write', project_id: existing_id })
+    }
   }
   if (to.name === 'login' && token) {
     // 已登录不再展示登录页；尊重 redirect（pet webview 需回 /pet 而非被塞主界面），
