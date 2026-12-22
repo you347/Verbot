@@ -25,6 +25,14 @@ public interface ClarifyPythonClient {
     ClarifyResumeData submitClarify(long taskId, ClarifyPayload payload);
 
     /**
+     * 运行中 Plan → Goal 模式切换（{@code POST /api/v1/tasks/{task_id}/mode}）。
+     *
+     * <p>在转发「确认执行 / 切回执行模式」类澄清作答前调用，使 Python ReAct 循环下一轮
+     * 读到有效模式 goal 并解除 Plan 只读门禁；Redis 不可用时抛错，由调用方回滚任务模式。</p>
+     */
+    void switchTaskMode(long taskId, String commandMode);
+
+    /**
      * Python 内部接口请求体（{@code python-internal.yaml#TaskClarifyRequest}）。
      *
      * <p>{@code sessionId} 必带：Python 用它拼 {@code thread_id}

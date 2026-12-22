@@ -3,6 +3,7 @@ package com.verbot.task.service;
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
 
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
@@ -14,6 +15,10 @@ import com.verbot.task.mapper.TaskMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 澄清卡续跑（clarify resume）的转发服务 —— 契约 {@code POST /api/v1/tasks/{task_id}/clarify}。
@@ -66,6 +71,12 @@ public class TaskClarifyService {
      */
     ClarifyResumeData submitClarify(long userId, long taskId, ClarifyResumeRequest request) {
         Task task = findOwnedTask(userId, taskId);
+        // Plan 只读任务：用户在澄清卡上明确选择「确认执行 / 切回执行模式」时，
+        // 先把任务切回执行模式（Java DB + Python 运行期覆盖），再转发作答。
+        // 2026-12-22 P1-C 验收任务 15：Plan 任务确认执行后仍被只读门禁拒绝。
+        if ("plan".equalsIgnoreCase(task.getCommandMode()) && confirmsExecution(request)) {
+            switchPlanTaskToGoal(userId, taskId);
+        }
         ClarifyPythonClient.ClarifyPayload payload = new ClarifyPythonClient.ClarifyPayload(
                 request.getResumeToken() == null ? null : request.getResumeToken().trim(),
                 // session_id 必带（python-internal.yaml）：续跑必须回到挂起时的 thread（D56）。
@@ -80,6 +91,58 @@ public class TaskClarifyService {
                 taskId, payload.skip(), payload.slotPatch() != null && !payload.slotPatch().isEmpty(),
                 payload.otherText() != null && !payload.otherText().isBlank());
         return data != null ? data : new ClarifyResumeData(Boolean.TRUE, null, null);
+    }
+
+    /** 明确的「切回执行 / 确认按计划执行」表述；否定/仅调研表述优先排除。 */
+    private static final Pattern NEGATIVE_SWITCH = Pattern.compile(
+            "(不|别|暂不|先不|不要|无需|不需要)(切回|切换|确认执行|执行|按计划|写入)|"
+                    + "(仅|只)(做)?(调研|计划|只读)|先看计划|不写入");
+    private static final Pattern EXECUTE_SWITCH = Pattern.compile(
+            "切回执行|切换回?执行|切换为?执行|改为执行|切到执行|执行模式(继续|执行|写入)?|"
+                    + "确认执行|按(此|该)?计划执行|继续按计划|按计划写入|执行计划|继续执行计划|直接执行");
+
+    /** 包级可见纯函数：判断澄清作答是否明确表达「确认执行 / 切回执行模式」。 */
+    static boolean confirmsExecution(ClarifyResumeRequest request) {
+        if (request == null) return false;
+        StringBuilder text = new StringBuilder();
+        if (request.getOtherText() != null) text.append(request.getOtherText()).append('\n');
+        if (request.getSlotPatch() != null) {
+            for (Map.Entry<String, Object> entry : request.getSlotPatch().entrySet()) {
+                if (entry.getValue() != null) text.append(entry.getValue()).append('\n');
+            }
+        }
+        String joined = text.toString().trim();
+        if (joined.isEmpty()) return false;
+        if (NEGATIVE_SWITCH.matcher(joined).find()) return false;
+        return EXECUTE_SWITCH.matcher(joined).find();
+    }
+
+    private void switchPlanTaskToGoal(long userId, long taskId) {
+        LocalDateTime now = LocalDateTime.now();
+        // 使用字符串列 UpdateWrapper（不依赖 Lambda TableInfo 缓存；纯 Mockito 单测也可运行）
+        int updated = taskMapper.update(null, new UpdateWrapper<Task>()
+                .eq("id", taskId)
+                .eq("user_id", userId)
+                .eq("command_mode", "plan")
+                .set("command_mode", "goal")
+                .set("updated_at", now));
+        if (updated <= 0) {
+            return;
+        }
+        try {
+            clarifyPythonClient.switchTaskMode(taskId, "goal");
+        } catch (RuntimeException ex) {
+            // Python 运行期覆盖未生效：回滚 DB 模式，避免「DB=goal 但循环仍只读」的假切换
+            taskMapper.update(null, new UpdateWrapper<Task>()
+                    .eq("id", taskId)
+                    .eq("user_id", userId)
+                    .set("command_mode", "plan")
+                    .set("updated_at", LocalDateTime.now()));
+            log.warn("Plan→Goal 模式切换下发 Python 失败，已回滚 DB：task_id={} error={}",
+                    taskId, ex.getClass().getSimpleName());
+            throw ex;
+        }
+        log.info("Plan 任务切回执行模式：task_id={} userId={}", taskId, userId);
     }
 
     /**

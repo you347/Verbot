@@ -150,6 +150,15 @@ function sync_clock(iso: string | null): string {
 
 /** 状态条视图：与 wsSyncState（ws/client.ts）单一来源，不在组件里猜状态 */
 const sync_view = computed(() => {
+  if (wsSyncState.browser_offline) {
+    return {
+      key: 'offline',
+      tone: 'offline',
+      label: '离线',
+      title: '本机网络已断开；网络恢复后会自动重连并补拉缺失数据',
+      retry: false
+    }
+  }
   const connection = wsSyncState.connection
   if (connection === 'idle') {
     return { key: 'hidden', tone: 'idle', label: '', title: '', retry: false }

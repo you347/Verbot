@@ -31,6 +31,7 @@ from app.schemas.internal import (
     TaskExecuteRequest,
     TaskFeedbackRequest,
     TaskInputRequest,
+    TaskModeRequest,
     TaskPermissionRequest,
     TaskPlanDecisionRequest,
     TaskSteerRequest,
@@ -179,6 +180,41 @@ async def stop_agent(
     logger.info("收到停止 Agent 请求：agent_id=%s", agent_id)
     data = await orchestrator.stop_agent(agent_id)
     return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# Plan → Goal 运行中模式切换（2026-12-22 验收阻塞项：Plan 确认后切回执行）
+# ---------------------------------------------------------------------------
+
+
+@task_router.post(
+    "/tasks/{task_id}/mode",
+    response_model=InternalResponse,
+    summary="运行中任务切换回执行模式（Plan → Goal）",
+)
+async def switch_task_mode(
+    payload: TaskModeRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """写入运行期模式覆盖（Redis）；ReAct 循环下一轮生效并解除 Plan 只读门禁。"""
+    from app.core import state as core_state
+
+    try:
+        await core_state.set_task_mode_override(int(task_id), payload.command_mode)
+    except Exception as exc:  # noqa: BLE001 - Redis 不可用必须显式失败（Java 据此回滚 DB）
+        logger.error(
+            "写入任务模式覆盖失败：task_id=%s mode=%s error=%s",
+            task_id,
+            payload.command_mode,
+            type(exc).__name__,
+        )
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR, "模式切换暂不可用（运行态通道异常）", http_status=503
+        ) from exc
+    logger.info("任务模式切换已登记：task_id=%s command_mode=%s", task_id, payload.command_mode)
+    return InternalResponse(
+        data={"task_id": int(task_id), "command_mode": payload.command_mode}
+    )
 
 
 # ---------------------------------------------------------------------------

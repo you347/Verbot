@@ -104,6 +104,73 @@ describe('P1-A changeMapping 变更概览', () => {
     expect(mocks.getTaskChanges).toHaveBeenCalledTimes(1)
   })
 
+  it('多 checkpoint 聚合：历史轮次修改（sample-notes 修改）与最新新增（report 新增）都保留', async () => {
+    mocks.getTaskChanges.mockResolvedValue(
+      summary({
+        checkpoints: [
+          {
+            checkpoint_id: 'cp_latest_added',
+            created_at: '2026-12-22T06:16:29Z',
+            status: 'completed',
+            file_count: 1,
+            change_counts: { added: 1, modified: 0, deleted: 0, unchanged: 0 },
+            diff_available: true,
+            reverted_at: null
+          },
+          {
+            checkpoint_id: 'cp_edit_2',
+            created_at: '2026-12-22T06:16:26Z',
+            status: 'completed',
+            file_count: 1,
+            change_counts: { added: 0, modified: 1, deleted: 0, unchanged: 0 },
+            diff_available: true,
+            reverted_at: null
+          },
+          {
+            checkpoint_id: 'cp_edit_1',
+            created_at: '2026-12-22T06:16:25Z',
+            status: 'completed',
+            file_count: 1,
+            change_counts: { added: 0, modified: 1, deleted: 0, unchanged: 0 },
+            diff_available: true,
+            reverted_at: null
+          }
+        ]
+      })
+    )
+    mocks.getTaskChangeSet.mockImplementation(async (_taskId: number, checkpointId: string) => {
+      if (checkpointId === 'cp_latest_added') {
+        return {
+          task_id: 7,
+          checkpoint_id: checkpointId,
+          created_at: '2026-12-22T06:16:29Z',
+          files: [change_file('report.md', 'added')],
+          diff: '',
+          truncated: false
+        }
+      }
+      return {
+        task_id: 7,
+        checkpoint_id: checkpointId,
+        created_at: '2026-12-22T06:16:25Z',
+        files: [change_file('sample-notes.md', 'modified')],
+        diff: '',
+        truncated: false
+      }
+    })
+
+    const overview = await load_task_change_overview(7)
+    expect(overview.source).toBe('snapshot')
+    expect(overview.files_evidence).toBe('snapshot')
+    expect(overview.counts).toEqual({ added: 1, modified: 1, deleted: 0 })
+    expect(overview.total).toBe(2)
+    expect(overview.files.map((f) => `${f.change_type}:${f.path}`).sort()).toEqual([
+      'added:report.md',
+      'modified:sample-notes.md'
+    ])
+    expect(overview.detail_error).toBe(false)
+  })
+
   it('快照详情失败但有触碰记录：降级 steps，counts 为 null（不伪造修改数）', async () => {
     mocks.getTaskChanges.mockResolvedValue(
       summary({

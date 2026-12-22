@@ -100,6 +100,37 @@ public class HttpClarifyPythonClient implements ClarifyPythonClient {
         return parseData(responseBody);
     }
 
+    @Override
+    public void switchTaskMode(long taskId, String commandMode) {
+        String path = "/api/v1/tasks/" + taskId + "/mode";
+        String body;
+        try {
+            body = objectMapper.writeValueAsString(java.util.Map.of("command_mode", commandMode));
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "序列化模式切换请求失败");
+        }
+        String responseBody;
+        try {
+            responseBody = restClient.post()
+                    .uri(path)
+                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            log.warn("Python 模式切换非成功响应：path={} status={}", path, status);
+            throw mapUpstreamError(status);
+        } catch (RestClientException e) {
+            log.warn("无法连接 Python 内部服务（模式切换）：path={}", path);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "无法连接 Python 内部服务，请确认 Python 服务已启动");
+        }
+        log.info("已下发 Python 模式切换：task_id={} command_mode={} status=200", taskId, commandMode);
+        parseData(responseBody);
+    }
+
     /**
      * 上游 HTTP 状态 → 冻结业务码（不扩充码表，409 复用 40901）。
      *

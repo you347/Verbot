@@ -384,19 +384,44 @@ function build_write_verification_item(
     order: number
     view: NonNullable<ReturnType<typeof verification_view>>
     tool: string
+    reason: string
+    path: string
   }[] = []
   for (const [order, raw] of verification_by_step ?? []) {
     const view = verification_view(raw)
     if (!view) continue
     const step = (steps ?? []).find((s) => s.step_order === order)
-    entries.push({ order, view, tool: step?.tool_used || `step ${order}` })
+    entries.push({
+      order,
+      view,
+      tool: step?.tool_used || `step ${order}`,
+      reason: String(raw.reason ?? ''),
+      path: String(raw.evidence?.path ?? '').trim().replace(/\\/g, '/').toLowerCase()
+    })
   }
   if (!entries.length) return { item: null, count: 0 }
+  entries.sort((a, b) => a.order - b.order)
 
-  const verified = entries.filter((e) => e.view.tone === 'verified')
-  const failed = entries.filter((e) => e.view.tone === 'failed')
-  const unverified = entries.filter((e) => e.view.tone === 'unverified')
-  const skipped = entries.filter((e) => e.view.tone === 'skipped')
+  // 与后端 supersede_retried_failures 同口径：工具自报失败的中间记录，若后续同工具成功
+  // 或同路径被其它写工具核验通过，则视为已修复（不阻断完成，摘要注明已修复次数）。
+  const superseded = new Set<number>()
+  entries.forEach((entry, index) => {
+    if (entry.view.tone !== 'failed' || !entry.reason.startsWith('工具自报失败')) return
+    const later = entries.slice(index + 1)
+    const fixed_by_same_tool = later.some(
+      (e) => e.tool === entry.tool && (e.view.tone === 'verified' || e.view.tone === 'skipped')
+    )
+    const fixed_by_same_path =
+      Boolean(entry.path) &&
+      later.some((e) => e.tool !== entry.tool && e.view.tone === 'verified' && e.path === entry.path)
+    if (fixed_by_same_tool || fixed_by_same_path) superseded.add(entry.order)
+  })
+
+  const active = entries.filter((e) => !superseded.has(e.order))
+  const verified = active.filter((e) => e.view.tone === 'verified')
+  const failed = active.filter((e) => e.view.tone === 'failed')
+  const unverified = active.filter((e) => e.view.tone === 'unverified')
+  const skipped = active.filter((e) => e.view.tone === 'skipped')
 
   const tone: CompletionVerificationTone = failed.length
     ? 'failed'
@@ -410,7 +435,8 @@ function build_write_verification_item(
     verified.length ? `通过 ${verified.length}` : '',
     failed.length ? `失败 ${failed.length}` : '',
     unverified.length ? `未确认 ${unverified.length}` : '',
-    skipped.length ? `跳过 ${skipped.length}` : ''
+    skipped.length ? `跳过 ${skipped.length}` : '',
+    superseded.size ? `已修复 ${superseded.size}` : ''
   ]
     .filter(Boolean)
     .join(' · ')

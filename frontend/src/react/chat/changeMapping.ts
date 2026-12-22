@@ -194,50 +194,75 @@ async function fetch_task_change_overview(task_id: number): Promise<TaskChangeOv
     }
   }
 
-  const checkpoint = pick_latest_checkpoint(summary.checkpoints ?? [])
-  if (checkpoint) {
-    const counts = normalize_counts(checkpoint)
-    let detail_error = false
-    try {
-      const change_set = await getTaskChangeSet(task_id, checkpoint.checkpoint_id)
-      const snapshot_files = map_snapshot_overview_files(change_set?.files ?? [])
-      if (snapshot_files.length) {
-        // 快照文件也尽量关联触碰来源（tool / step_order）；缺失则留给前端从 steps 匹配
-        const touched_by_path = new Map(
-          map_touched_overview_files(summary.touched_files ?? []).map((t) => [t.path, t])
-        )
-        for (const item of snapshot_files) {
+  const latest = pick_latest_checkpoint(summary.checkpoints ?? [])
+  const ordered = (summary.checkpoints ?? [])
+    .filter(
+      (cp) =>
+        cp &&
+        cp.checkpoint_id &&
+        cp.diff_available &&
+        !cp.reverted_at &&
+        Number(cp.file_count) > 0
+    )
+    .slice()
+    // 从旧到新合并：同一文件跨检查点多次修改时，后一次快照覆盖前一次（保留最终变更类型与 diff）
+    .sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0))
+
+  let detail_error = false
+  if (ordered.length) {
+    const merged = new Map<string, TaskChangeOverviewFile>()
+    const touched_by_path = new Map(
+      map_touched_overview_files(summary.touched_files ?? []).map((t) => [t.path, t])
+    )
+    let any_success = false
+    let truncated = Boolean(summary.truncated)
+    let partial = false
+    for (const cp of ordered) {
+      if (cp.status === 'partial') partial = true
+      try {
+        const change_set = await getTaskChangeSet(task_id, cp.checkpoint_id)
+        any_success = true
+        if (change_set?.truncated) truncated = true
+        for (const item of map_snapshot_overview_files(change_set?.files ?? [])) {
           const touched = touched_by_path.get(item.path)
           if (touched) {
             item.tool = touched.tool ?? null
             item.step_order = touched.step_order ?? null
             item.status = touched.status ?? null
           }
+          merged.set(item.path, item)
         }
-        return {
-          available: true,
-          source: 'snapshot',
-          files_evidence: 'snapshot',
-          diff_available: Boolean(summary.diff_available),
-          snapshot_enabled: Boolean(summary.snapshot_enabled),
-          reason_code: summary.reason_code ?? null,
-          detail_error: false,
-          checkpoint_status: checkpoint.status ?? null,
-          checkpoint_id: checkpoint.checkpoint_id,
-          counts: counts ?? {
-            added: snapshot_files.filter((f) => f.change_type === 'added').length,
-            modified: snapshot_files.filter((f) => f.change_type === 'modified').length,
-            deleted: snapshot_files.filter((f) => f.change_type === 'deleted').length
-          },
-          files: snapshot_files,
-          total: snapshot_files.length,
-          truncated: Boolean(summary.truncated || change_set?.truncated)
-        }
+      } catch {
+        detail_error = true
       }
-    } catch {
-      detail_error = true
     }
+    if (merged.size) {
+      const files = Array.from(merged.values())
+      return {
+        available: true,
+        source: 'snapshot',
+        files_evidence: 'snapshot',
+        diff_available: Boolean(summary.diff_available),
+        snapshot_enabled: Boolean(summary.snapshot_enabled),
+        reason_code: summary.reason_code ?? null,
+        detail_error,
+        checkpoint_status: partial ? 'partial' : (latest?.status ?? null),
+        checkpoint_id: latest?.checkpoint_id ?? null,
+        counts: {
+          added: files.filter((f) => f.change_type === 'added').length,
+          modified: files.filter((f) => f.change_type === 'modified').length,
+          deleted: files.filter((f) => f.change_type === 'deleted').length
+        },
+        files,
+        total: files.length,
+        truncated
+      }
+    }
+    if (!any_success) detail_error = true
+  }
 
+  if (latest) {
+    const counts = normalize_counts(latest)
     const touched_files = map_touched_overview_files(summary.touched_files ?? [])
     if (touched_files.length) {
       return {
@@ -248,8 +273,8 @@ async function fetch_task_change_overview(task_id: number): Promise<TaskChangeOv
         snapshot_enabled: Boolean(summary.snapshot_enabled),
         reason_code: summary.reason_code ?? null,
         detail_error,
-        checkpoint_status: checkpoint.status ?? null,
-        checkpoint_id: checkpoint.checkpoint_id,
+        checkpoint_status: latest.status ?? null,
+        checkpoint_id: latest.checkpoint_id,
         counts: null,
         files: touched_files,
         total: touched_files.length,
@@ -266,11 +291,11 @@ async function fetch_task_change_overview(task_id: number): Promise<TaskChangeOv
       snapshot_enabled: Boolean(summary.snapshot_enabled),
       reason_code: summary.reason_code ?? null,
       detail_error,
-      checkpoint_status: checkpoint.status ?? null,
-      checkpoint_id: checkpoint.checkpoint_id,
+      checkpoint_status: latest.status ?? null,
+      checkpoint_id: latest.checkpoint_id,
       counts,
       files: [],
-      total: safe_count(checkpoint.file_count) ?? 0,
+      total: safe_count(latest.file_count) ?? 0,
       truncated: Boolean(summary.truncated)
     }
   }
@@ -312,6 +337,16 @@ export function load_task_change_overview(task_id: number): Promise<TaskChangeOv
 }
 
 const task_artifacts_cache = new Map<number, Promise<ArtifactFile[]>>()
+
+/**
+ * 失效单个任务的变更概览缓存。
+ * 终态瞬间后端任务步骤/检查点可能尚未落库，首次拉取会得到「无写工具记录」；
+ * 调用方确认已有写步骤后可失效缓存重拉，避免把空结果永久缓存成「没有文件变更」。
+ */
+export function invalidate_task_change_overview(task_id: number): void {
+  task_changes_cache.delete(task_id)
+  task_artifacts_cache.delete(task_id)
+}
 
 /**
  * 按 task_id 拉取并映射文件变更（带进程内缓存）。

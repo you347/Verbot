@@ -126,6 +126,10 @@ const has_other_text = computed(() => other_text.value.trim().length > 0)
 const can_submit = computed(
   () => !locked.value && !submitting.value && (has_selection.value || has_other_text.value)
 )
+/** Plan 模式任务：提供明确的「切回执行模式并继续」入口（后端校验否定义并切模式） */
+const can_switch_plan = computed(
+  () => !locked.value && !submitting.value && props.task?.command_mode === 'plan'
+)
 
 const assumption_text = computed(() => {
   const note = entry.value?.assumptionNote || meta.value?.assumptionNote || ''
@@ -165,10 +169,10 @@ function toggle_other(): void {
  * - submit(true)：skip=true，后端按 defaultIfSkipped 降级续跑并记 assumptionNote；
  * - 同 resumeToken 客户端去重（guard），成功后 resolveClarify 只 patchCard（不 append 消息）。
  */
-async function submit(skip: boolean): Promise<void> {
+async function submit(skip: boolean, switch_plan = false): Promise<void> {
   const current = meta.value
   if (!current || locked.value || submitting.value) return
-  if (!skip && !can_submit.value) return
+  if (!skip && !switch_plan && !can_submit.value) return
   const target_task_id = task_id.value
   if (target_task_id == null) {
     error_text.value = '缺少任务标识，暂不能提交澄清结果'
@@ -188,12 +192,15 @@ async function submit(skip: boolean): Promise<void> {
     const slot_patch: Record<string, unknown> = skip
       ? {}
       : { ...normalized.slotPatch, ...selected.value }
+    const switch_text = switch_plan
+      ? ['切回执行模式，继续按计划执行', other_text.value.trim()].filter(Boolean).join('；')
+      : ''
     const wire = await postClarify(
       target_task_id,
       {
         resumeToken: resume_token,
         slotPatch: slot_patch,
-        otherText: skip ? '' : other_text.value,
+        otherText: skip ? '' : switch_text || other_text.value,
         skip
       },
       { silent: true }
@@ -307,6 +314,13 @@ async function submit(skip: boolean): Promise<void> {
         @click="submit(true)"
       >跳过</button>
       <button
+        v-if="can_switch_plan"
+        type="button"
+        class="se-clarify-csubmit se-clarify-cswitch"
+        data-se-clarify-switch-plan
+        @click="submit(false, true)"
+      >切回执行模式并继续</button>
+      <button
         type="button"
         class="se-clarify-csubmit"
         data-se-clarify-submit
@@ -400,6 +414,13 @@ async function submit(skip: boolean): Promise<void> {
       <p v-if="error_text" class="se-clarify__error" data-se-clarify-error>{{ error_text }}</p>
 
       <div class="se-clarify__acts">
+        <button
+          v-if="can_switch_plan"
+          type="button"
+          class="se-clarify__switch"
+          data-se-clarify-switch-plan
+          @click="submit(false, true)"
+        >切回执行模式并继续</button>
         <button
           type="button"
           class="se-clarify__submit"
@@ -601,6 +622,23 @@ async function submit(skip: boolean): Promise<void> {
   margin-top: 10px;
 }
 
+.se-clarify__switch {
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.se-clarify__switch:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.se-clarify-cswitch {
+  background: var(--surface);
+  color: var(--text);
+}
 .se-clarify__submit,
 .se-clarify__skip {
   height: 26px;

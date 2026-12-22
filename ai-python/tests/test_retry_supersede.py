@@ -148,3 +148,30 @@ def test_plan_failure_kept_without_later_same_tool() -> None:
     ]
     blockers = _retry_recovered_plan_failures(plan)
     assert [row["order"] for row in blockers] == [1]
+
+
+def test_resolve_completion_gate_drops_superseded_failure_from_blockers() -> None:
+    """任务 16 回归：已由同路径 file_edit 修复的 apply_patch 失败不得再判 error。"""
+    from app.core.verify import resolve_completion_gate
+
+    target = r"C://ws//sample-notes.md"
+    rows = [
+        VerificationResult("apply_patch", "failed", "工具自报失败：补丁中没有可应用的 @@ hunk", {"path": target}),
+        VerificationResult("file_edit", "verified", "回读一致", {"path": target}),
+        VerificationResult("file_write", "verified", "回读一致", {"path": r"C://ws//report.md"}),
+    ]
+    decision, blockers = resolve_completion_gate(rows)
+    assert decision.completed is True
+    assert blockers == []
+
+
+def test_resolve_completion_gate_keeps_unresolved_failure() -> None:
+    from app.core.verify import resolve_completion_gate
+
+    rows = [
+        VerificationResult("apply_patch", "failed", "工具自报失败：补丁不匹配", {"path": r"C://ws//a.md"}),
+        VerificationResult("file_edit", "verified", "回读一致", {"path": r"C://ws//b.md"}),
+    ]
+    decision, blockers = resolve_completion_gate(rows)
+    assert decision.completed is False
+    assert [item["tool"] for item in blockers] == ["apply_patch"]

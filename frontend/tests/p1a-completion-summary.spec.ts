@@ -170,6 +170,67 @@ describe('P1-A 完成摘要 · 纯派生模型', () => {
     expect(view.can_view_process).toBe(true)
   })
 
+  it('写后校验：中间 apply_patch 失败已被同路径 file_edit 修复时不判失败并注明已修复', () => {
+    const steps = [
+      step(7, 'apply_patch', 'error', { path: 'C:/ws/sample-notes.md' }),
+      step(9, 'file_edit', 'done', { path: 'C:/ws/sample-notes.md' })
+    ]
+    const verifications = new Map([
+      [
+        7,
+        {
+          status: 'failed',
+          reason: '工具自报失败：补丁中没有可应用的 @@ hunk',
+          evidence: { path: 'C:/ws/sample-notes.md' }
+        }
+      ],
+      [
+        9,
+        {
+          status: 'verified',
+          reason: '回读一致',
+          evidence: { path: 'C:/ws/sample-notes.md' }
+        }
+      ]
+    ])
+    const view = build_task_completion_summary({
+      task: header(),
+      steps,
+      verification_by_step: verifications,
+      outputs: [],
+      changes: overview({ counts: { added: 1, modified: 1, deleted: 0 }, total: 2 })
+    })!
+    const write = view.verifications.find((v) => v.label === '写后校验')!
+    expect(write).toBeTruthy()
+    expect(write.result).toBe('通过')
+    expect(write.tone).toBe('verified')
+    expect(write.detail).toContain('已修复 1')
+  })
+
+  it('写后校验：apply_patch 失败后无后续同路径修复仍显示失败（不吞失败）', () => {
+    const steps = [step(7, 'apply_patch', 'error', { path: 'C:/ws/sample-notes.md' })]
+    const verifications = new Map([
+      [
+        7,
+        {
+          status: 'failed',
+          reason: '工具自报失败：补丁中没有可应用的 @@ hunk',
+          evidence: { path: 'C:/ws/sample-notes.md' }
+        }
+      ]
+    ])
+    const view = build_task_completion_summary({
+      task: header(),
+      steps,
+      verification_by_step: verifications,
+      outputs: [],
+      changes: overview()
+    })!
+    const write = view.verifications.find((v) => v.label === '写后校验')!
+    expect(write.result).toBe('失败')
+    expect(write.tone).toBe('failed')
+  })
+
   it('缺少真实验证事件时显示「未验证」，绝不伪造通过', () => {
     const view = build_task_completion_summary({
       task: header({ result_summary: null }),

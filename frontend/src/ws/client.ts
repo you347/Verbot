@@ -483,6 +483,8 @@ export interface WsSyncSnapshot {
   last_sync_at: string | null
   /** 最近一次恢复失败原因（空串=无错） */
   error: string
+  /** 本机网络是否离线（navigator.onLine / offline 事件；离线时不得显示「已同步」） */
+  browser_offline: boolean
 }
 
 /** 全局单例同步状态（模块级 reactive；组件直接 import 使用） */
@@ -491,7 +493,8 @@ export const wsSyncState = reactive<WsSyncSnapshot>({
   phase: 'idle',
   reason: '',
   last_sync_at: null,
-  error: ''
+  error: '',
+  browser_offline: false
 })
 
 /* -------------------------------------------------------------------------- */
@@ -804,6 +807,27 @@ class WsClient {
         if (document.visibilityState !== 'visible') return
         if (this.state !== 'open' && this.state !== 'reconnecting') return
         this.requestRealtimeRecovery('visibility', 0)
+      })
+    }
+    // 2026-12-22：断网/恢复网络。CDP/系统断网时旧 WS 可能尚未触发 onclose，
+    // 顶栏不能继续显示「已同步」；离线立刻置 browser_offline，恢复后主动重连/补拉。
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      wsSyncState.browser_offline =
+        typeof navigator !== 'undefined' && navigator.onLine === false
+      window.addEventListener('offline', () => {
+        wsSyncState.browser_offline = true
+      })
+      window.addEventListener('online', () => {
+        wsSyncState.browser_offline = false
+        if (this.manualClose) return
+        if (!this.isConnected) {
+          // 离线期间退避可能耗尽/仍在等待：恢复网络立即重连（ticket 会重新申请）
+          this.retries = 0
+          this.clearReconnectTimer()
+          this.connect()
+          return
+        }
+        this.requestRealtimeRecovery('online', 0)
       })
     }
   }

@@ -457,7 +457,31 @@ async def _call_llm_for_reply(
     # usage 缺失时只按「本轮增量」估算，不再把 system/history/工具结果整条重复计入每一轮。
     prev_context_tokens = 0
 
+    mode_override_noticed = False
     for _turn in range(max_turns):
+        # Plan → Goal 运行中切换（2026-12-22）：用户确认切回执行后，从下一轮开始解除只读门禁。
+        if plan_mode and task_id is not None:
+            try:
+                from app.core.state import get_task_mode_override  # noqa: WPS433
+
+                if await get_task_mode_override(int(task_id)) == "goal":
+                    plan_mode = False
+                    if not mode_override_noticed:
+                        mode_override_noticed = True
+                        messages.append(
+                            SystemMessage(
+                                content=(
+                                    "【模式切换（优先级高于先前的 Plan 只读说明）】用户已确认切回执行模式："
+                                    "此前 Plan 只读限制即刻解除，现在可以调用写入/执行工具完成已确认的计划；"
+                                    "仍须遵守当前权限、审批与工作区边界，不得超出用户确认的步骤范围。"
+                                )
+                            )
+                        )
+                        logger.info(
+                            "任务运行中切回执行模式：task_id=%s（Plan 只读门禁已解除）", task_id
+                        )
+            except Exception as exc:  # noqa: BLE001 - 读取覆盖失败按仍为 Plan 处理
+                logger.debug("读取任务模式覆盖失败（忽略）：%s", type(exc).__name__)
         # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权（子 run 同时校验父授权）。
         _o()._assert_child_mandates_active(state, task_id)
         if task_id is not None and int(task_id) in _o()._pause_requested:

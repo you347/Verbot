@@ -879,6 +879,51 @@ def get_running_task_registry() -> RunningTaskRegistry:
 _running_task_registry: Optional[RunningTaskRegistry] = None
 
 
+# ---------------------------------------------------------------------------
+# 任务运行中模式切换（Plan → Goal）：Java 经内部端点写入，ReAct 循环每轮读取
+# ---------------------------------------------------------------------------
+
+TASK_MODE_OVERRIDE_KEY = "task:mode:{task_id}"
+TASK_MODE_OVERRIDE_TTL_SECONDS = 21600
+
+
+async def set_task_mode_override(
+    task_id: int, command_mode: str, *, ttl_seconds: int = TASK_MODE_OVERRIDE_TTL_SECONDS
+) -> None:
+    """写入运行中任务的有效模式覆盖（仅允许 goal；Redis 不可用时抛出，调用方回滚）。"""
+    mode = str(command_mode or "").strip().lower()
+    if mode != "goal":
+        raise ValueError("运行中模式切换仅支持 goal")
+    redis = get_redis()
+    key = TASK_MODE_OVERRIDE_KEY.format(task_id=int(task_id))
+    # 保留原命令模式供审计/排障，值只记目标模式与写入时间（不含任何正文/密钥）
+    await redis.hset(key, mapping={"command_mode": mode, "updated_at": utc_now_iso8601_ms()})
+    await redis.expire(key, max(60, int(ttl_seconds)))
+
+
+async def get_task_mode_override(task_id: int) -> Optional[str]:
+    """读取运行中任务模式覆盖；不存在/Redis 异常返回 None（不得阻断任务）。"""
+    try:
+        redis = get_redis()
+        key = TASK_MODE_OVERRIDE_KEY.format(task_id=int(task_id))
+        value = await redis.hget(key, "command_mode")
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        text = str(value or "").strip().lower()
+        return text or None
+    except Exception:  # noqa: BLE001 - 读取覆盖失败按无覆盖处理
+        return None
+
+
+async def clear_task_mode_override(task_id: int) -> None:
+    """清理任务模式覆盖（任务终态/测试清理；失败忽略）。"""
+    try:
+        redis = get_redis()
+        await redis.delete(TASK_MODE_OVERRIDE_KEY.format(task_id=int(task_id)))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 __all__ = [
     "AGENT_SHORT_TERM_KEY_TEMPLATE",
     "AGENT_SHORT_TERM_MAX_ITEMS",
@@ -906,7 +951,12 @@ __all__ = [
     "create_redis",
     "get_agent_status",
     "get_redis",
+    "TASK_MODE_OVERRIDE_KEY",
+    "TASK_MODE_OVERRIDE_TTL_SECONDS",
+    "clear_task_mode_override",
     "get_running_task_registry",
+    "get_task_mode_override",
+    "set_task_mode_override",
     "list_short_term_memories",
     "running_task_key",
     "set_agent_status",

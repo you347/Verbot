@@ -642,6 +642,50 @@ paths:
                       data:
                         $ref: '#/components/schemas/TaskClarifyData'
 
+  /api/v1/tasks/{task_id}/mode:
+    post:
+      operationId: pythonTaskSwitchMode
+      tags:
+        - internal
+      summary: 运行中任务切回执行模式（Plan → Goal）
+      description: |
+        Java 在 Plan 只读任务收到用户明确的「确认执行 / 切回执行模式」澄清作答时调用：
+        写入运行期模式覆盖（Redis，仅支持 goal），Python ReAct 循环下一轮读取后解除
+        Plan 只读门禁并继续按已确认计划执行；权限/审批/工作区边界不变。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskModeRequest'
+      responses:
+        '200':
+          description: 已登记运行期模式覆盖
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                          command_mode:
+                            type: string
+                            enum: [goal]
+
   /api/v1/tasks/{task_id}/steer:
     post:
       operationId: pythonTaskSteer
@@ -2396,6 +2440,17 @@ components:
           type: boolean
           description: 跳过澄清，按 default_if_skipped 降级续跑并记 assumption_note
           default: false
+
+    TaskModeRequest:
+      type: object
+      description: 运行中任务模式切换请求（仅支持 Plan → Goal）
+      required:
+        - command_mode
+      properties:
+        command_mode:
+          type: string
+          enum: [goal]
+          description: 目标命令模式（仅 goal）
 
     TaskClarifyData:
       type: object

@@ -9,8 +9,10 @@ const props = withDefaults(
   defineProps<{
     open?: boolean
     clarify?: Record<string, unknown> | null
+    /** 当前任务命令模式（Plan 只读任务在提问板显示「切回执行模式并继续」） */
+    task_command_mode?: string | null
   }>(),
-  { open: false, clarify: null }
+  { open: false, clarify: null, task_command_mode: null }
 )
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 
@@ -19,6 +21,7 @@ const load_sheet = () => import('@/react/beui-host/adapters/ClarifySheet')
 const island_props = computed(() => ({
   open: props.open,
   clarify: props.clarify,
+  task_command_mode: props.task_command_mode,
   on_open_change: (next: boolean) => emit('update:open', next)
 }))
 </script>

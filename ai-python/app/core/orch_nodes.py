@@ -1301,13 +1301,9 @@ async def execute_node(state: _o().TaskGraphState) -> dict[str, Any]:
     # AG-1 任务级完成闸：任一写后校验 failed/unverified → 任务不得 done。
     # 用阻断摘要替换模型自述，避免时间线出现「已完成」的假完成文案。
     # 2026-12-13：同一工具下一次执行成功时，允许覆盖此前「工具自报失败」的阻断。
-    decision = _o().decide_completion(_o().supersede_retried_failures(verifications))
-    # R-01/R-11P：审计与前端展示保留全部「未闭环/被拒」项；blocked 只展示、不阻断。
-    blocker_payload: list[dict[str, Any]] = [
-        item.to_dict()
-        for item in verifications
-        if item.status in ("failed", "unverified", "blocked")
-    ]
+    # 统一口径（resolve_completion_gate）：已被后续成功写入覆盖的历史失败
+    # 不再进入完成闸，也不再作为 blocker 传给 persist（否则会出现「闸通过但 status=error」）。
+    decision, blocker_payload = _o().resolve_completion_gate(verifications)
     # R-02 完成闸：存在 failed 计划步 → 任务不得 done（skipped 在最终回复说明）。
     # 2026-12-13：同一工具下一次执行 done 时，视为重试成功，不再阻断完成。
     plan_failed_steps = _o()._retry_recovered_plan_failures(plan_progress)

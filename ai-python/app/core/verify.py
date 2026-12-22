@@ -374,6 +374,25 @@ def decide_completion(results: Sequence[VerificationResult]) -> CompletionDecisi
     )
 
 
+def resolve_completion_gate(
+    results: Sequence[VerificationResult],
+) -> tuple[CompletionDecision, list[dict[str, object]]]:
+    """完成闸统一口径：先按重试/同路径修复覆盖旧失败，再给出决策与**未闭环**阻断项。
+
+    返回的 blocker 列表**不含**已被后续成功写入覆盖的失败记录（审计事件仍保留原始失败）。
+    任务终态状态与执行闸必须共用本函数，避免出现「闸通过但 persist 拿原始失败记录判 error」
+    的口径分裂（2026-12-22 P1-C 验收任务 16）。
+    """
+    resolved = supersede_retried_failures(results)
+    decision = decide_completion(resolved)
+    blockers = [
+        item.to_dict()
+        for item in resolved
+        if item.status in ("failed", "unverified", "blocked")
+    ]
+    return decision, blockers
+
+
 def _verification_path(item: VerificationResult) -> str | None:
     """取写后校验证据里的目标路径（规范化比较键）；缺失返回 None。"""
     evidence = item.evidence if isinstance(item.evidence, Mapping) else None

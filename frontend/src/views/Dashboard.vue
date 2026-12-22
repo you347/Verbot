@@ -1880,6 +1880,11 @@ const queue_run_status = computed(() => session_run_status.value || null)
  * 当前等待用户回复的澄清卡 → 渲染到输入框上方（参考图：问题 + 编号选项 + 其他 + 跳过/提交）。
  * 时间线里只保留「正在向用户提问」状态条，交互统一收到这里。
  */
+/** 当前任务命令模式：传给提问板，Plan 任务显示「切回执行模式并继续」 */
+const composer_clarify_command_mode = computed<string | null>(
+  () => (task_store.current_task?.command_mode as string | undefined) ?? null
+)
+
 const composer_clarify = computed(() => {
   // 空态/新任务不弹他人会话的挂起问题：必须有选中任务，且取该任务自己的卡
   const task_id = selected_task_id.value
@@ -2289,6 +2294,21 @@ watch(
     }
   }
 )
+
+/** 网络恢复（CDP/系统 offline→online）：立即强制刷新事件流，清掉降级横幅 */
+function on_network_online(): void {
+  if (selected_task_id.value != null) {
+    void event_trace.load(selected_task_id.value, { force: true })
+  }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', on_network_online)
+}
+onUnmounted(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('online', on_network_online)
+  }
+})
 </script>
 
 <template>
@@ -2550,7 +2570,11 @@ watch(
               Agent 正在等你确认细节 · 打开提问板
             </button>
           </div>
-          <ClarifySheetHost v-model:open="clarify_sheet_open" :clarify="composer_clarify" />
+          <ClarifySheetHost
+            v-model:open="clarify_sheet_open"
+            :clarify="composer_clarify"
+            :task-command-mode="composer_clarify_command_mode"
+          />
           <ClarifySkipConfirmHost
             :open="clarify_confirm_open"
             @cancel="cancel_skip_confirm"

@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -199,5 +200,77 @@ class TaskClarifyServiceTest {
         assertTrue(json.contains("\"ok\":true"), json);
         assertTrue(json.contains("\"card_version\":2"), json);
         assertTrue(json.contains("\"new_intents\":["), json);
+    }
+
+    private static ClarifyResumeRequest switchRequest(String slotValue, String otherText) {
+        ClarifyResumeRequest req = new ClarifyResumeRequest();
+        req.setResumeToken("clr-plan-1");
+        if (slotValue != null) {
+            req.setSlotPatch(Map.of("plan_mode_blocked", slotValue));
+        }
+        req.setOtherText(otherText);
+        req.setSkip(Boolean.FALSE);
+        return req;
+    }
+
+    @Test
+    @DisplayName("Plan 确认识别：确认执行/切回执行模式等正例；否定与普通澄清不触发")
+    void confirmsExecution_matrix() {
+        assertTrue(TaskClarifyService.confirmsExecution(switchRequest("确认执行", null)));
+        assertTrue(TaskClarifyService.confirmsExecution(switchRequest("切回执行模式，继续按计划写入", null)));
+        assertTrue(TaskClarifyService.confirmsExecution(switchRequest(null, "切回执行模式，继续按计划执行")));
+        assertFalse(TaskClarifyService.confirmsExecution(switchRequest("本轮就停在调研与计划，不写入", null)));
+        assertFalse(TaskClarifyService.confirmsExecution(switchRequest("先看计划再定", null)));
+        assertFalse(TaskClarifyService.confirmsExecution(switchRequest(null, "把报告改成英文")));
+        assertFalse(TaskClarifyService.confirmsExecution(switchRequest("暂不切换执行模式", null)));
+    }
+
+    @Test
+    @DisplayName("Plan 任务收到确认执行作答：先切回 Goal（DB + Python 覆盖），再转发澄清续跑")
+    void submitClarify_planTaskConfirmed_switchesToGoal() {
+        Task plan = ownedTask(12L, 1L, "sess-1");
+        plan.setCommandMode("plan");
+        when(taskMapper.selectOne(any())).thenReturn(plan);
+        when(taskMapper.update(any(), any())).thenReturn(1);
+        ClarifyResumeData expected = new ClarifyResumeData(Boolean.TRUE, 1, null);
+        when(clarifyPythonClient.submitClarify(eq(12L), any())).thenReturn(expected);
+
+        ClarifyResumeData actual = service().submitClarify(
+                1L, 12L, switchRequest("确认执行", null));
+
+        assertSame(expected, actual);
+        verify(clarifyPythonClient).switchTaskMode(12L, "goal");
+        verify(clarifyPythonClient).submitClarify(eq(12L), any());
+    }
+
+    @Test
+    @DisplayName("已为 Goal 的任务收到确认措辞不重复切换（只转发澄清）")
+    void submitClarify_goalTaskConfirmed_noSwitch() {
+        Task goal = ownedTask(12L, 1L, "sess-1");
+        goal.setCommandMode("goal");
+        when(taskMapper.selectOne(any())).thenReturn(goal);
+        when(clarifyPythonClient.submitClarify(eq(12L), any()))
+                .thenReturn(new ClarifyResumeData(Boolean.TRUE, 1, null));
+
+        service().submitClarify(1L, 12L, switchRequest("确认执行", null));
+
+        verify(clarifyPythonClient, never()).switchTaskMode(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("Plan→Goal 切换下发 Python 失败：回滚 DB 模式并向上抛错（不假成功）")
+    void submitClarify_switchFailure_revertsDbMode() {
+        Task plan = ownedTask(12L, 1L, "sess-1");
+        plan.setCommandMode("plan");
+        when(taskMapper.selectOne(any())).thenReturn(plan);
+        when(taskMapper.update(any(), any())).thenReturn(1);
+        org.mockito.Mockito.doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "redis down"))
+                .when(clarifyPythonClient).switchTaskMode(12L, "goal");
+
+        assertThrows(BusinessException.class,
+                () -> service().submitClarify(1L, 12L, switchRequest("确认执行", null)));
+
+        verify(taskMapper, times(2)).update(any(), any());
+        verify(clarifyPythonClient, never()).submitClarify(anyLong(), any());
     }
 }

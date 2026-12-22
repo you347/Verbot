@@ -17,10 +17,12 @@ export interface ClarifySheetProps {
   open: boolean;
   /** metadata.clarify（父级已归一化）；null 时抽屉内不渲染卡片。 */
   clarify: Record<string, unknown> | null;
+  /** 当前任务命令模式（plan 时提问板展示「切回执行模式并继续」） */
+  task_command_mode?: string | null;
   on_open_change: (open: boolean) => void;
 }
 
-export default function ClarifySheet({ open, clarify, on_open_change }: ClarifySheetProps) {
+export default function ClarifySheet({ open, clarify, task_command_mode, on_open_change }: ClarifySheetProps) {
   return (
     <BottomSheet
       open={open}
@@ -32,7 +34,11 @@ export default function ClarifySheet({ open, clarify, on_open_change }: ClarifyS
       {clarify ? (
         <VueIsland
           component={load_clarify_card as () => Promise<{ default: Component }>}
-          props={{ clarify, variant: "composer" }}
+          props={{
+            clarify,
+            variant: "composer",
+            task: task_command_mode ? { command_mode: task_command_mode } : null
+          }}
         />
       ) : null}
     </BottomSheet>

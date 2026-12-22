@@ -79,6 +79,7 @@ from app.core.prompts.supervisor import (
 from app.core.verify import (
     VerificationResult,
     decide_completion,
+    resolve_completion_gate,
     supersede_retried_failures,
 )
 from app.core.network_retry import NetworkRetryExhausted, ainvoke_with_retry, retry_async

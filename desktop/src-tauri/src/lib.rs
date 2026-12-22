@@ -366,6 +366,17 @@ async fn open_preview_window(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // WebView2 稳定性兜底（2026-12-22 实机验收：本机 EdgeWebView2 158 启动即崩溃/白窗）。
+    // 允许外部显式覆盖；默认关闭 GPU 合成，规避部分显卡驱动/远程桌面下的 WebView2 崩溃。
+    #[cfg(target_os = "windows")]
+    {
+        if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+            std::env::set_var(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--disable-gpu --disable-gpu-compositing",
+            );
+        }
+    }
     let instance_listener = claim_single_instance();
     if let Err(err) = start_embedded_web() {
         // #3 fail-closed：端口被未知本机进程占用时绝不加载其页面，直接退出并说明原因
@@ -424,8 +435,16 @@ pub fn run() {
             .build()?;
 
             // ── pet 窗口（§2 参数逐条落在 pet::build_pet_window）─────────────
-            let pet_win = pet::build_pet_window(app.handle(), &web_base_url())?;
-            if let (Ok(origin), Ok(size), Ok(scale)) = (
+            // 2026-12-22：pet 是可选悬浮窗；创建失败只记录日志，不得让整个桌面壳 panic/白窗。
+            let pet_win = match pet::build_pet_window(app.handle(), &web_base_url()) {
+                Ok(win) => Some(win),
+                Err(e) => {
+                    eprintln!("[pet] 悬浮助手窗口创建失败（主界面继续可用）：{e}");
+                    None
+                }
+            };
+            if let (Some(pet_win), Ok(origin), Ok(size), Ok(scale)) = (
+                pet_win.as_ref(),
                 main.outer_position(),
                 main.inner_size(),
                 main.scale_factor(),

@@ -451,6 +451,18 @@ class TaskPlanDecisionRequest(BaseModel):
     )
 
 
+class TaskModeRequest(BaseModel):
+    """运行中任务模式切换 —— python-internal.yaml#TaskModeRequest。
+
+    目前仅支持 Plan → Goal（切回执行模式）：让正在等待追问作答的 Plan 任务在用户
+    确认后恢复写入/执行工具。只改运行期有效模式，不改历史任务审计。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    command_mode: Literal["goal"] = Field(description="目标命令模式（仅 goal）")
+
+
 class TaskClarifyRequest(BaseModel):
     """澄清卡续跑 —— python-internal.yaml#TaskClarifyRequest（SE-0 / D58）。"""
 

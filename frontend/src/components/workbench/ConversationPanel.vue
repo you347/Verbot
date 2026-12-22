@@ -30,6 +30,7 @@ import MessageContentHost from './MessageContentHost.vue'
 import type { ArtifactFile, DiffLine } from '@/react/chat/types'
 import type { TerminalOpenPayload } from '@/react/chat/MessageContent'
 import {
+  invalidate_task_change_overview,
   load_task_change_artifacts,
   load_task_change_overview,
   type TaskChangeOverview
@@ -386,13 +387,38 @@ const change_overview_loading = ref(false)
 const change_overview_error = ref('')
 let change_overview_seq = 0
 
-async function load_completion_changes(task_id: number): Promise<void> {
+/** 会写文件的工具（与 executionTree / fileChangeReview 同口径）：存在写步骤才需要等待变更快照落库 */
+const WRITE_TOOL_NAMES = new Set(['file_write', 'file_edit', 'apply_patch', 'office_docx_write', 'office_xlsx_write'])
+const has_write_steps = computed(() =>
+  (props.steps ?? []).some(
+    (s) => WRITE_TOOL_NAMES.has(String(s.tool_used ?? '')) && !['error', 'failed', 'cancelled'].includes(String(s.status ?? ''))
+  )
+)
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+async function load_completion_changes(task_id: number, expect_changes = false): Promise<void> {
   const seq = ++change_overview_seq
   change_overview.value = null
   change_overview_error.value = ''
   change_overview_loading.value = true
   try {
-    const data = await load_task_change_overview(task_id)
+    let data: TaskChangeOverview | null = null
+    // 终态瞬间（刚 done）后端步骤/快照可能尚未完成落库，首次会读到 no_write_steps；
+    // 只要本任务已有写工具步骤，短暂重试并失效缓存，避免把「暂无证据」当成「无变更」。
+    const max_attempts = expect_changes ? 4 : 1
+    for (let attempt = 0; attempt < max_attempts; attempt += 1) {
+      if (seq !== change_overview_seq) return
+      if (attempt > 0) {
+        invalidate_task_change_overview(task_id)
+        await delay(600 * attempt)
+        if (seq !== change_overview_seq) return
+      }
+      data = await load_task_change_overview(task_id)
+      if (seq !== change_overview_seq) return
+      const no_evidence = data.files_evidence === 'none' && data.total === 0
+      if (!no_evidence || !expect_changes) break
+    }
     if (seq !== change_overview_seq) return
     change_overview.value = data
   } catch (error) {
@@ -404,8 +430,8 @@ async function load_completion_changes(task_id: number): Promise<void> {
 }
 
 watch(
-  completion_task_id,
-  (task_id) => {
+  [completion_task_id, has_write_steps],
+  ([task_id, has_write]) => {
     if (task_id == null) {
       change_overview_seq += 1
       change_overview.value = null
@@ -413,7 +439,9 @@ watch(
       change_overview_loading.value = false
       return
     }
-    void load_completion_changes(task_id)
+    // 已有快照证据时不重复拉取；仅首次 / 写步骤刚补齐且仍无证据时重新读取
+    if (change_overview.value && change_overview.value.files_evidence !== 'none') return
+    void load_completion_changes(task_id, Boolean(has_write))
   },
   { immediate: true }
 )

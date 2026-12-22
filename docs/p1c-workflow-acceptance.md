@@ -83,3 +83,46 @@
 **证据截图/数据**（`C:\Users\Lenovo\Desktop\Verbot-Acceptance-20261222`）：`01-login.png`、`02-after-login.png`、`03-onboarding-model.png`、`04-model-test.png`、`05-onboarding-workspace.png`、`06-onboarding-permission.png`、`07-onboarding-first-task.png`、`08-dashboard-empty.png`、`10-task-composed.png`、`11-task-submitted.png`、`12-task-plan-waiting.png`、`13-task-after-confirm.png`、`14-task-completed.png`、`15-task16-submitted.png`、`16-task16-completed.png`、`17-diff-panel.png`、`18-permission-menu-1440.png`、`19-width768.png`、`20-done-light-1440.png`、`21-empty-light-1440.png`、`23-offline.png`、`24-online-recovered.png`、`25-diff-drawer-768.png`、`task15.json`、`task16*.json`、磁盘文件 `sample-notes.md`/`report.md`/`tasks.csv`。
 
 **本轮验收结论**：代码合入门禁通过（另修复 2 个阻塞缺陷：release updater 空配置崩溃、权限菜单 Esc 焦点丢失），但**对外分发不通过**：存在 5 个必须修复/复验项——Plan 确认后无法切回执行写入；结果卡文件变更遗漏历史轮次修改且中间失败步骤把已纠正任务判失败/正文与状态矛盾；Tauri 桌面壳 WebView2 启动崩溃（白窗）+ 未签名 SmartScreen；活动任务断线/受控重启恢复未证且离线徽标仍显示「已同步」；干净 Windows 分发验收未执行。
+
+
+## 六、阻塞项修复轮记录（2026-12-22，代码已改，待同一候选版本复验）
+
+> 本节记录针对第五节 5 个对外分发阻塞项的修复与自动化证据；**不替代实机复验**。复验通过前 P4 阻塞项仍保持未勾选。
+
+| 阻塞项 | 修复内容 | 落点 | 自动化证据 | 状态 |
+|---|---|---|---|---|
+| ① Plan 模式无法切回执行写入（任务 15） | ① `POST /api/v1/tasks/{task_id}/mode`（Python 内部端点）写入运行期模式覆盖（Redis `task:mode:{task_id}`，仅 `goal`）；② Java `TaskClarifyService` 识别 Plan 任务澄清作答中的「确认执行 / 切回执行模式…」等明确切换表述（否定/仅调研优先排除）→ 更新 `tasks.command_mode=goal` → 调用 Python 覆盖接口（失败回滚 DB 模式并抛错）→ 再转发澄清；③ Python ReAct 循环每轮检查覆盖，切回后解除 `plan_mode_readonly` 门禁并追加模式切换系统提示（权限/审批/工作区边界不变）；④ `ClarifyCard.vue` 在 Plan 任务澄清卡增加「切回执行模式并继续」按钮（`data-se-clarify-switch-plan`）；⑤ `python-internal.yaml` 增 `TaskModeRequest` / `/tasks/{task_id}/mode` | `backend-java/.../TaskClarifyService.java`、`ClarifyPythonClient.java`、`HttpClarifyPythonClient.java`；`ai-python/app/core/state.py`、`core/orch_loop.py`、`routers/internal/tasks.py`、`schemas/internal.py`；`frontend/src/components/workbench/ClarifyCard.vue`；`contracts/openapi/python-internal.yaml` | Java `TaskClarifyServiceTest` 14 用例通过（含确认矩阵/切模式/Goal 不重复切/切换失败回滚）；Python `test_plan_mode_switch_state.py` + `test_ask_user.py` 通过；前端 `p1c-acceptance-fixes.spec.ts` 断言 Plan 按钮与措辞 | 代码已改，**待真机复验** |
+| ② 结果卡遗漏历史轮次修改 / 中间失败纠正仍判 error / 正文矛盾（任务 16） | ① 新增 `resolve_completion_gate`：执行闸与 persist 共用同一口径，已被后续同路径写入修复的历史失败不再进入 `verification_blockers`，任务终态与完成闸一致（不再出现「正文全部完成但 status=error」）；② 前端 `changeMapping.ts` 聚合**全部** checkpoint 文件（按时间从旧到新合并，同路径取最终变更；修复 `report.md` 新增存在时漏掉 `sample-notes.md` 修改）；③ `completionSummary.ts` 写后校验按同口径识别已修复中间失败：不计入失败数，摘要显示「已修复 N」，未修复仍如实显示失败 | `ai-python/app/core/verify.py`、`core/orch_nodes.py`；`frontend/src/react/chat/changeMapping.ts`；`frontend/src/components/workbench/completionSummary.ts` | Python `test_retry_supersede.py` 新增 `resolve_completion_gate` 用例通过；前端 `p1a-change-overview.spec.ts` 新增多 checkpoint 聚合用例、`p1a-completion-summary.spec.ts` 新增已修复/未修复两用例通过；全量 Vitest 1107 passed / 1 skipped | 代码已改，**待真机复验** |
+| ③ Tauri 桌面壳 WebView2 启动崩溃 / SmartScreen | ① Rust `run()` 在未显式设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 时默认追加 `--disable-gpu --disable-gpu-compositing`（规避本机 WebView2 158 GPU 合成崩溃/白窗；可由环境变量覆盖）；② 宠物悬浮窗创建失败不再 `?` 触发 setup panic（改为记录错误、主界面继续可用，主窗口定位块同步容错）；③ 未签名 SmartScreen：**无代码修复**，必须真实代码签名证书 | `desktop/src-tauri/src/lib.rs` | `cargo check`（临时 target）通过；`cargo build --release`（临时 target，复用本轮重建的 `frontend/dist`）产物 `verbot-desktop.exe`（SHA256 前缀 `1f71d176c05836a7d904`）：**释放 5175 后启动存活 ≥8 秒、主窗口标题「Verbot 沃博特」、6 个 `msedgewebview2` 子进程存活、5 分钟窗口内无新的 Application Error 崩溃事件**（修复前为 WebView2 0x8000FFFF + 应用 0xc0000409）。像素级渲染与交互未人工点验（截图能力受限） | WebView2 兜底已生效（exe 启动验证通过）；**NSIS 安装包/签名与干净环境验收仍未做**；SmartScreen 仍阻塞 |
+| ④ 断线/恢复：离线仍显示「已同步」、降级横幅恢复后不消失 | ① `wsSyncState` 增 `browser_offline`，`WsClient` 监听 `window offline/online`：离线立即置位；恢复时未连接则清退避计时并立即重连，已连接则触发 `requestRealtimeRecovery('online')`；② `SessionTopBar` 同步状态优先显示「离线」，不显示「已同步」；③ `Dashboard` 监听 `online` 强制 `event_trace.load(..., {force:true})`，清降级横幅；卸载时移除监听 | `frontend/src/ws/client.ts`、`components/workbench/SessionTopBar.vue`、`views/Dashboard.vue` | 前端 `p1c-acceptance-fixes.spec.ts` 4 用例通过（源码门禁）；全量 Vitest 通过；**活动任务执行中断网/受控重启实机场景仍未执行** | 代码已改，**待隔离环境实机复验** |
+| ⑤ 干净 Windows 分发验收 | 未执行：当前环境无干净 Windows 机器/独立未看文档用户，且 release exe 无真实证书签名 | — | — | **仍阻塞（需人工在干净环境执行）** |
+
+**本轮自动化回归（实跑）**
+
+- Python：`pytest` 受影响集合 119 passed（`test_ask_user` / `test_clarify` / `test_health` / `test_retry_supersede` / `test_plan_mode_switch_state` / `test_wb3d_semantic_events`）。
+- Java：`mvn -q -Dtest=TaskClarifyServiceTest test` 通过（14 用例）。
+- 前端：`npx vue-tsc --noEmit` 通过；`vitest run` 全量 91 passed / 1 skipped（1107 passed / 1 skipped）。
+- 契约：`python scripts/check_contracts.py` FAIL=0 WARN=16（新增 `TaskModeRequest` 对照 OK）。
+- 桌面壳：`cargo check` 与 `cargo build --release`（临时 target）通过；新 exe（SHA256 前缀 `1f71d176c05836a7d904`）在 5175 空闲时启动存活、主窗口标题正常、无新的崩溃事件（像素/交互与安装包未验）。
+- 未做：未在真实模型下重跑任务 15/16；未产出并签名新 release 安装包（未运行 tauri bundle NSIS）；未对桌面壳做像素/交互级人工验收；未在活动任务执行中断网/受控重启做界面复验；干净 Windows 分发验收未执行。本轮未提交/推送。
+
+## 七、修复后真机复验记录（2026-12-22，真实模型；同一工作区/账号 `demo`）
+
+> 环境：本地最新代码（Java `dev` profile `127.0.0.1:8082`，Python `:8000`，Vite `:5175`）+ 独立验收工作区 `C:\Users\Lenovo\Desktop\Verbot-Acceptance-20261222`（新建项目/会话，会话 `4aacc84e-e55d-4f38-90b1-73a1b84b2298`）。首轮证据归档在 `run1-evidence/`、`run2-task21/`；本节截图 `retest-*.png` 与 JSON 同目录。
+>
+> 额外修复（本轮发现）：① 终态瞬间变更证据读取竞态——任务刚 `done` 时 `/changes` 暂时返回 `no_write_steps`，前端缓存空结果导致结果卡显示「未检测到文件变更」；`ConversationPanel` 在存在写工具步骤时重试并失效缓存（`invalidate_task_change_overview`）。② 右侧「任务摘要 → 需要关注」仍把已由后续同路径写入修复的中间失败计数；`TaskTrackerZone` 按 `completionSummary` 同口径（工具自报失败 + 后续同工具/同路径通过）将已修复项从「需要关注」剔除、校验统计显示「已修复 N」，原始步骤/校验明细保留审计。
+
+| 阻塞项 | 复验动作与结果 | 证据 | 结论 |
+|---|---|---|---|
+| ① Plan 模式无法切回执行写入 | 任务 **#21**：`/plan` 提交任务 → 模型 `file_read` 两份样例并 `ask_user` 提问；澄清卡选择「确认，按计划执行」+「仅 sample-notes.md 与 tasks.csv…」并提交 → Java 将 `tasks.command_mode` 由 `plan` 切为 `goal` 并写 Python 运行期覆盖；后续步骤执行 `file_write`（report.md）与 `file_edit`（sample-notes.md），磁盘实际内容符合预期（`状态：已验收` + `验收：已通过`），终态 `done`、`command_mode=goal` | `retest-task-plan-waiting.json`、`retest-task-final.json`、`retest-05-plan-waiting.png`、`retest-06-completed.png`、`retest-09-reloaded-result.png` | **通过** |
+| ② 结果卡遗漏历史修改 / 中间失败纠正仍判 error / 正文矛盾 | 任务 **#21** 执行中出现 `apply_patch` 失败（step 9，工具自报失败「补丁中没有可应用的 @@ hunk」），随后 step 11/13 `file_edit` 修复同路径；任务终态为 `done`（非 `error`），正文「任务已按确认的计划完成」与状态一致；结果卡「验证结果：写后校验 通过 · 通过 3 · 已修复 1」；文件变更列出**2 个文件**（`sample-notes.md` 修改 + `report.md` 新增），磁盘 `report.md`（1479 字节）与 `sample-notes.md` 均已写入。右侧「需要关注」在修复后不再计入已修复失败（仅步骤统计保留历史「失败 1」）。任务 **#22**（Goal 直执行）在不刷新页面的实时终态下直接显示文件变更 2 个文件（`sample-notes.md` +3/-1、`report.md` 新增 +45）与「写后校验 通过 · 通过 2」，无「未检测到文件变更」 | `retest-task-final.json`、`retest-task-goal-final.json`、`retest-task22-ui-live.txt`、`retest-13-goal-completed-live.png`、`retest-09-reloaded-result.png` | **通过** |
+| ③ 桌面壳 WebView2 崩溃 / 重打安装包 | 重建 `frontend/dist`（最新源码）后重新 `tauri build --bundles nsis`（临时 target，嵌入最新前端）；释放 5175 后启动新 release exe：进程存活且 `Responding=True`、主窗口标题「Verbot 沃博特」、内嵌服务 `http://127.0.0.1:5175/` 返回 200，无 WebView2 崩溃事件。新安装包 `dist-release/desktop/Verbot Desktop_0.1.0_x64-setup.exe`（SHA256 `45074d2882e889c12a99edf8df61af8f2ca94691d45ece3fc60110904f8b285e`），Authenticode `NotSigned` | `dist-release/desktop/…setup.exe`、`cargo build --release` / `tauri build` 日志、`Get-Process verbot-desktop`（MainWindowTitle=Verbot 沃博特） | **桌面壳启动/内嵌前端通过；签名仍未解决（无证书）** |
+| ④ 活动任务断网与恢复 | 任务 **#22** 执行中（`executing`，steps=6）用 CDP 将网络置为 offline：`navigator.onLine=false`，顶部显示「离线」且不显示「已同步」；恢复 online 后回到「已同步」，任务继续执行至 `done` 并在不刷新情况下渲染结果卡 | `retest-11-offline-active.png`、`retest-12-online-active.png`、`retest-task22-ui-live.txt` | **通过（网络断线恢复）；受控重启 Python/Java 后活动任务展示仍未单独执行** |
+| ⑤ 干净 Windows 分发验收 | 未执行：无干净 Windows 机器/独立未看文档用户；安装包未签名（SmartScreen 仍会拦截） | — | **仍阻塞（需人工在干净环境 + 真实证书签名）** |
+
+**本轮实跑自动化**
+
+- 前端：`npx vue-tsc --noEmit` 通过；`vitest run` 全量 **1107 passed / 1 skipped**（92 文件：91 passed / 1 skipped）；`npm run lint` 0 error（3 条既有 warning）。
+- Python/Java：本轮后端未再改动；沿用第六节结果（Python 受影响集合 119 passed；Java `TaskClarifyServiceTest` 14 用例通过）。
+- 契约：沿用第六节 `FAIL=0 WARN=16`。
+- 说明：真机复验使用 `demo` 账号与真实 Qwen 模型；任务 #21/#22 均由模型实际读写文件，未以单测替代。受控重启与干净 Windows 分发未做，保持阻塞。

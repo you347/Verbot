@@ -338,6 +338,49 @@ export default function TaskTrackerZone({
     () => verification_index_from_events(trace_state.events),
     [trace_state.events],
   );
+  /**
+   * 已被后续写入修复的中间校验失败（与结果卡完成摘要同口径）：
+   * 工具自报失败后，后续同工具成功/跳过，或同路径被其它写工具校验通过 → 视为已修复，
+   * 不再计入「需要关注」的未闭环失败（原始步骤与校验记录仍保留在审计明细里）。
+   */
+  const superseded_verification_orders = useMemo(() => {
+    type Row = {
+      order: number;
+      tool: string;
+      path: string;
+      tone: string;
+      reason: string;
+    };
+    const rows: Row[] = [];
+    for (const [order, raw] of verification_by_step) {
+      const view = verification_view(raw);
+      if (!view) continue;
+      const step = steps.find((s) => s.step_order === order);
+      rows.push({
+        order,
+        tool: String(step?.tool_used ?? ""),
+        path: String(raw?.evidence?.path ?? "").trim().replace(/\\/g, "/").toLowerCase(),
+        tone: view.tone,
+        reason: String(raw?.reason ?? ""),
+      });
+    }
+    rows.sort((a, b) => a.order - b.order);
+    const superseded = new Set<number>();
+    rows.forEach((row, index) => {
+      if (row.tone !== "failed" || !row.reason.startsWith("工具自报失败")) return;
+      const later = rows.slice(index + 1);
+      const fixed_by_same_tool = later.some(
+        (next) => next.tool === row.tool && (next.tone === "verified" || next.tone === "skipped"),
+      );
+      const fixed_by_same_path =
+        Boolean(row.path) &&
+        later.some(
+          (next) => next.tool !== row.tool && next.tone === "verified" && next.path === row.path,
+        );
+      if (fixed_by_same_tool || fixed_by_same_path) superseded.add(row.order);
+    });
+    return superseded;
+  }, [steps, verification_by_step]);
   const verification_by_event = useMemo(() => {
     const map = new Map<string, TaskStepVerification>();
     for (const event of trace_state.events) {
@@ -387,10 +430,15 @@ export default function TaskTrackerZone({
     [steps, verification_by_step],
   );
 
+  const verify_superseded_count = verification_steps.filter((row) =>
+    superseded_verification_orders.has(row.step_order),
+  ).length;
   const verify_passed_count = verification_steps.filter((row) => row.tone === "verified").length;
-  const verify_failed_count = verification_steps.filter((row) => row.tone === "failed").length;
+  const verify_failed_count = verification_steps.filter(
+    (row) => row.tone === "failed" && !superseded_verification_orders.has(row.step_order),
+  ).length;
   const verify_other_count =
-    verification_steps.length - verify_passed_count - verify_failed_count;
+    verification_steps.length - verify_passed_count - verify_failed_count - verify_superseded_count;
 
   /* ------------------------------ 导航 ------------------------------ */
 
@@ -498,7 +546,8 @@ export default function TaskTrackerZone({
 
   const verification_failed_count = useMemo(() => {
     let count = 0;
-    for (const raw of verification_by_step.values()) {
+    for (const [order, raw] of verification_by_step) {
+      if (superseded_verification_orders.has(order)) continue;
       if (verification_view(raw)?.tone === "failed") count += 1;
     }
     for (const item of verification_items) {
@@ -508,12 +557,19 @@ export default function TaskTrackerZone({
       if (!has_step) count += 1;
     }
     return count;
-  }, [verification_by_step, verification_items]);
+  }, [verification_by_step, verification_items, superseded_verification_orders]);
+
+  /** 「需要关注」只计未闭环失败步骤；已被后续写入修复的历史失败在明细里保留 */
+  const attention_failed_count = steps.filter(
+    (s) =>
+      ["error", "failed"].includes(String(s.status)) &&
+      !superseded_verification_orders.has(s.step_order),
+  ).length;
 
   const budget_attention = task?.budget_exceeded === true;
   const waiting_attention = ["planning", "waiting_input"].includes(String(task?.status ?? ""));
   const has_attention =
-    failed_count > 0 ||
+    attention_failed_count > 0 ||
     verification_failed_count > 0 ||
     budget_attention ||
     waiting_attention;
@@ -893,7 +949,7 @@ export default function TaskTrackerZone({
                 <section className="sect" data-wb-attention>
                   <h3 className="sect__title">需要关注</h3>
                   <div className="attention">
-                    {failed_count > 0 ? (
+                    {attention_failed_count > 0 ? (
                       <button
                         type="button"
                         className="attention__item is-error"
@@ -902,7 +958,7 @@ export default function TaskTrackerZone({
                       >
                         <span className="attention__dot" aria-hidden="true" />
                         <span className="attention__label">失败步骤</span>
-                        <span className="attention__count">{failed_count}</span>
+                        <span className="attention__count">{attention_failed_count}</span>
                         <span className="attention__go">查看</span>
                       </button>
                     ) : null}
@@ -1293,6 +1349,7 @@ export default function TaskTrackerZone({
                   <>
                     <p className="sect__note">
                       通过 {verify_passed_count} · 未通过 {verify_failed_count}
+                      {verify_superseded_count > 0 ? ` · 已修复 ${verify_superseded_count}` : ""}
                       {verify_other_count > 0 ? ` · 其它 ${verify_other_count}` : ""}
                     </p>
                     <button
