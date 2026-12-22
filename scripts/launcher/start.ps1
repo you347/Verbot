@@ -241,6 +241,9 @@ API_KEY_SECRET=$(New-HexSecret 32)
     }
 
     # 先勘察端口归属：本安装目录下的进程记为候选（可能是残留，也可能是已在运行的本程序）。
+    # 发布版桌面壳固定使用 5175（capabilities 只信任该端口，见 desktop/src-tauri/src/lib.rs），
+    # 因此 Web 端口不参与「被占用改 10000 段」的重规划；历史 config.env 里遗留的 PORT_WEB 也强制纠正。
+    $ports['Web'] = $defaultPorts['Web']
     $script:OursOnPort = @()
     foreach ($p in $ports.Values) {
         $conn = Get-NetTCPConnection -State Listen -LocalPort $p -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -278,6 +281,11 @@ API_KEY_SECRET=$(New-HexSecret 32)
     # 仍被外部程序占用：自动改用「默认端口 + 10000」段的空闲端口，并把结果落盘。
     foreach ($name in $defaultPorts.Keys) {
         if (-not (Test-PortBound $ports[$name])) { continue }
+        if ($name -eq 'Web') {
+            $owner = Get-PortOwner $ports['Web']
+            $detail = if ($owner) { "$($owner.Name)(pid=$($owner.Id)) $($owner.Path)" } else { '未知进程' }
+            throw "前端端口 5175 被 $detail 占用。安装版桌面壳固定使用该端口，请先关闭占用程序（如开发模式 Vite 5175）后再启动 Verbot。"
+        }
         $alt = Find-FreePort $defaultPorts[$name] $ports
         if (-not $alt) {
             $owner = Get-PortOwner $ports[$name]
