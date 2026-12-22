@@ -253,15 +253,23 @@ export default function ModelsPage() {
             <div className="rounded-vb-lg border border-vb-border bg-vb-surface p-10 text-center">
               <p className="text-[15px] text-vb-text">还没有添加模型</p>
               <p className="mt-1 text-[12.5px] text-vb-text-3">
-                先到「个人中心 → 安全 → API Key 管理」添加一把 Key，再回来添加模型
+                先到「设置 → 账号与安全 → 安全 → API Key 管理」添加一把 Key，再回来添加模型
               </p>
-              <button
-                type="button"
-                onClick={open_create}
-                className="mt-4 rounded-vb-md border border-vb-border-strong px-3 py-1.5 text-[12.5px] text-vb-text-2 hover:bg-vb-surface-hover"
-              >
-                添加第一个模型
-              </button>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={open_create}
+                  className="rounded-vb-md border border-vb-border-strong px-3 py-1.5 text-[12.5px] text-vb-text-2 hover:bg-vb-surface-hover"
+                >
+                  添加第一个模型
+                </button>
+                <a
+                  href="/settings/account#security"
+                  className="rounded-vb-md border border-vb-border px-3 py-1.5 text-[12.5px] text-vb-text-2 hover:bg-vb-surface-hover"
+                >
+                  去添加 API Key
+                </a>
+              </div>
             </div>
           ) : (
             <div className="overflow-hidden rounded-vb-lg border border-vb-border bg-vb-surface">

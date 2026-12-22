@@ -153,6 +153,11 @@ function go_models(): void {
   void router.push({ name: 'settings_models' })
 }
 
+/** 模型管理页只负责选已有 API Key；新增/管理密钥在「账号与安全 → 安全」 */
+function go_api_keys(): void {
+  void router.push({ name: 'settings_account', hash: '#security' })
+}
+
 /* ------------------------------ 默认工作区 ------------------------------ */
 
 const task_projects = computed(() => project_store.task_projects)
@@ -455,6 +460,14 @@ onMounted(() => {
             <button type="button" class="wbtn wbtn--ghost" data-open-models @click="go_models">
               打开模型设置
             </button>
+            <button
+              type="button"
+              class="wbtn wbtn--ghost"
+              data-open-api-keys
+              @click="go_api_keys"
+            >
+              管理 API Key
+            </button>
           </div>
           <p v-if="model_test_state === 'ok'" class="wok" data-model-ok>
             模型连接正常{{ model_latency > 0 ? ` · ${model_latency} ms` : '' }}
@@ -470,6 +483,9 @@ onMounted(() => {
             <div class="welcome__actions">
               <button type="button" class="wbtn" @click="test_model">重新测试</button>
               <button type="button" class="wbtn wbtn--ghost" @click="go_models">打开模型设置</button>
+              <button type="button" class="wbtn wbtn--ghost" @click="go_api_keys">
+                管理 API Key
+              </button>
               <button
                 type="button"
                 class="wbtn wbtn--ghost"
@@ -482,9 +498,14 @@ onMounted(() => {
           </div>
         </template>
         <template v-else>
-          <p class="wempty">还没有启用的模型。请先在模型设置里添加 API Key 与模型。</p>
+          <p class="wempty">
+            还没有启用的模型。请先到「账号与安全 → 安全 → API Key 管理」添加 API Key，再回来添加模型。
+          </p>
           <div class="welcome__actions">
-            <button type="button" class="wbtn" data-open-models @click="go_models">
+            <button type="button" class="wbtn" data-open-api-keys @click="go_api_keys">
+              添加 API Key
+            </button>
+            <button type="button" class="wbtn wbtn--ghost" data-open-models @click="go_models">
               打开模型设置
             </button>
             <button type="button" class="wbtn wbtn--ghost" @click="load_models">重新检查</button>

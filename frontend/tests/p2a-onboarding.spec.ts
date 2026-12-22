@@ -29,6 +29,7 @@ const ROUTER = readFileSync(resolve(ROOT, 'src/router/index.ts'), 'utf8')
 const LOGIN = readFileSync(resolve(ROOT, 'src/views/Login.vue'), 'utf8')
 const DASHBOARD = readFileSync(resolve(ROOT, 'src/views/Dashboard.vue'), 'utf8')
 const MODELS_API = readFileSync(resolve(ROOT, 'src/api/models.ts'), 'utf8')
+const MODELS_PAGE = readFileSync(resolve(ROOT, 'src/react/pages/Models.tsx'), 'utf8')
 
 const mocks = vi.hoisted(() => ({
   getAgentsStatus: vi.fn(),
@@ -357,6 +358,13 @@ describe('P2-A 接线门禁', () => {
     expect(WELCOME).toContain('重新测试')
     expect(WELCOME).toContain('打开模型设置')
     expect(WELCOME).toContain('查看诊断')
+    // API Key 管理入口：跳转账号与安全页的安全区（模型管理页只选已有 Key）
+    expect(WELCOME).toContain("name: 'settings_account', hash: '#security'")
+    expect(WELCOME).toContain('管理 API Key')
+    expect(WELCOME).toContain('添加 API Key')
+    expect(MODELS_PAGE).toContain('/settings/account#security')
+    expect(MODELS_PAGE).toContain('设置 → 账号与安全 → 安全 → API Key 管理')
+    expect(MODELS_PAGE).not.toContain('个人中心 → 安全 → API Key 管理')
     expect(WELCOME).toContain("ui.composer_prefill_permission = 'read_only'")
     expect(WELCOME).toContain("opt.value !== 'danger_full_access'")
     const welcome_visible = WELCOME.replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
