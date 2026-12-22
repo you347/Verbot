@@ -28,6 +28,7 @@ import LoginHeroHost from '@/components/auth/LoginHeroHost.vue'
 import type { DeviceCodeData, DeviceStatus, VerificationScene } from '@/api/auth'
 import { pollDeviceToken, requestDeviceCode } from '@/api/auth'
 import { is_tauri_runtime, tauri_current_window_label, tauri_listen } from '@/api/tauri'
+import { is_onboarding_completed } from '@/utils/onboarding'
 
 const route = useRoute()
 const router = useRouter()
@@ -309,6 +310,13 @@ async function handle_send_code(target: string, scene: VerificationScene): Promi
 async function redirect_after_auth(): Promise<void> {
   const redirect = route.query.redirect as string | undefined
   const safe = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : null
+  // P2-A：首次使用先进入引导（独立窗口/指定深链仍由 router 守卫放行或转回）
+  if (!safe || safe === '/dashboard' || safe === '/') {
+    if (!is_onboarding_completed()) {
+      await router.replace({ name: 'welcome' })
+      return
+    }
+  }
   await router.replace(safe ?? { name: 'dashboard' })
 }
 

@@ -440,7 +440,14 @@ describe('TaskCompletionSummary 组件', () => {
 describe('P1-A 接线门禁', () => {
   it('ConversationPanel 组合摘要组件并传入真实 props / 上抛动作', () => {
     expect(CONVERSATION).toContain("import TaskCompletionSummary from './TaskCompletionSummary.vue'")
-    expect(CONVERSATION).toContain('build_task_completion_summary')
+    // P3：摘要派生收拢到 TaskPresentation 展示模型，由 ConversationPanel 消费
+    expect(CONVERSATION).toContain('build_task_presentation')
+    expect(
+      readFileSync(
+        resolve(ROOT, 'src/components/workbench/taskPresentation.ts'),
+        'utf8'
+      )
+    ).toContain('build_task_completion_summary')
     expect(CONVERSATION).toContain('load_task_change_overview')
     expect(CONVERSATION).toContain('<TaskCompletionSummary')
     expect(CONVERSATION).toContain('outputs: props.outputs')

@@ -26,6 +26,15 @@ const task_mocks = vi.hoisted(() => ({
 const session_mocks = vi.hoisted(() => ({
   listSessions: vi.fn(async () => ({ records: [] as unknown[], page: 1, size: 50, total: 0 }))
 }))
+const resource_mocks = vi.hoisted(() => ({
+  listOutputs: vi.fn(async () => ({ records: [] as unknown[], page: 1, size: 100, total: 0 }))
+}))
+const notification_mocks = vi.hoisted(() => ({
+  listNotifications: vi.fn(async () => ({ records: [] as unknown[], page: 1, size: 20, total: 0 })),
+  getUnreadCount: vi.fn(async () => ({ count: 0 })),
+  markNotificationRead: vi.fn(async () => null),
+  markAllNotificationsRead: vi.fn(async () => null)
+}))
 
 vi.mock('@/api/task', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/task')>()
@@ -34,6 +43,14 @@ vi.mock('@/api/task', async (importOriginal) => {
 vi.mock('@/api/session', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/session')>()
   return { ...actual, listSessions: session_mocks.listSessions }
+})
+vi.mock('@/api/resource', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/resource')>()
+  return { ...actual, listOutputs: resource_mocks.listOutputs }
+})
+vi.mock('@/api/notification', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/notification')>()
+  return { ...actual, ...notification_mocks }
 })
 
 import NeedsMe from '@/views/NeedsMe.vue'
@@ -74,6 +91,13 @@ beforeEach(async () => {
   task_mocks.listTasks.mockResolvedValue({ records: [], page: 1, size: 50, total: 0 })
   session_mocks.listSessions.mockReset()
   session_mocks.listSessions.mockResolvedValue({ records: [], page: 1, size: 50, total: 0 })
+  resource_mocks.listOutputs.mockReset()
+  resource_mocks.listOutputs.mockResolvedValue({ records: [], page: 1, size: 100, total: 0 })
+  notification_mocks.listNotifications.mockReset()
+  notification_mocks.listNotifications.mockResolvedValue({ records: [], page: 1, size: 20, total: 0 })
+  notification_mocks.markNotificationRead.mockReset()
+  notification_mocks.getUnreadCount.mockReset()
+  notification_mocks.getUnreadCount.mockResolvedValue({ count: 0 })
 })
 
 afterEach(() => {
@@ -159,7 +183,7 @@ function clarify_metadata(cardId: string): Record<string, unknown> {
 /* ------------------------------ NeedsMe 归组 ------------------------------ */
 
 describe('NeedsMe · 按 stage 归组（真实派生阶段）', () => {
-  it('person/answer → 待你回答；person/recovery + person/paused → 待恢复/已暂停；working 不出现', async () => {
+  it('person/answer → 等待补充；person/recovery + person/paused + error → 执行异常；working 不出现', async () => {
     set_tasks([
       task({ id: 10, title: '需要我回答', stage: 'person/answer', status: 'waiting_input' }),
       task({ id: 11, title: '需要重跑', stage: 'person/recovery', status: 'error' }),
@@ -169,14 +193,14 @@ describe('NeedsMe · 按 stage 归组（真实派生阶段）', () => {
 
     mount(NeedsMe)
 
-    await vi.waitFor(() => expect(group('answer')).not.toBeNull())
-    await vi.waitFor(() => expect(group('recovery')).not.toBeNull())
+    await vi.waitFor(() => expect(group('supplement')).not.toBeNull())
+    await vi.waitFor(() => expect(group('exception')).not.toBeNull())
 
-    expect(group_count('answer')).toBe('1')
-    expect(group_count('recovery')).toBe('2')
-    expect(group('answer')?.textContent).toContain('需要我回答')
-    expect(group('recovery')?.textContent).toContain('需要重跑')
-    expect(group('recovery')?.textContent).toContain('已暂停任务')
+    expect(group_count('supplement')).toBe('1')
+    expect(group_count('exception')).toBe('2')
+    expect(group('supplement')?.textContent).toContain('需要我回答')
+    expect(group('exception')?.textContent).toContain('需要重跑')
+    expect(group('exception')?.textContent).toContain('已暂停任务')
     // working 阶段不进任何「需要我」分组
     expect(document.body.textContent).not.toContain('普通执行中')
   })
@@ -207,24 +231,106 @@ describe('NeedsMe · 工具待审批分组（live pendingPermissions）', () => 
 
     mount(NeedsMe)
 
-    await vi.waitFor(() => expect(group('permission')).not.toBeNull())
-    expect(group_count('permission')).toBe('1')
-    const row = group('permission')?.querySelector('.nrow')
+    await vi.waitFor(() => expect(group('confirm')).not.toBeNull())
+    expect(group_count('confirm')).toBe('1')
+    const row = group('confirm')?.querySelector('.nrow')
     expect(row?.textContent).toContain('shell_exec')
     expect(row?.textContent).toContain('high')
     expect(row?.textContent).toContain('C:/proj')
   })
 
-  it('澄清卡（awaiting_input 且 taskId 非空）进入澄清待确认组', async () => {
+  it('澄清卡（awaiting_input 且 taskId 非空）进入等待补充组', async () => {
     set_tasks([])
     const clarify_store = useClarifyStore(pinia)
     clarify_store.applyClarify(clarify_metadata('card-x'), 30)
 
     mount(NeedsMe)
 
-    await vi.waitFor(() => expect(group('clarify')).not.toBeNull())
-    expect(group_count('clarify')).toBe('1')
-    expect(group('clarify')?.textContent).toContain('澄清待确认')
+    await vi.waitFor(() => expect(group('supplement')).not.toBeNull())
+    expect(group_count('supplement')).toBe('1')
+    expect(group('supplement')?.textContent).toContain('澄清待确认')
+  })
+})
+
+/* ------------------------------ P2-B 个人收件箱 ------------------------------ */
+
+describe('NeedsMe · 个人待办收件箱（等待验收 / 通知 / 排序）', () => {
+  it('已完成且有真实产出的任务进入等待验收；点击后本地标记不再显示', async () => {
+    set_tasks([
+      task({ id: 41, title: '生成报告', status: 'done', stage: 'ended' }),
+      task({ id: 42, title: '没有产出的完成', status: 'done', stage: 'ended' })
+    ])
+    resource_mocks.listOutputs.mockResolvedValue({
+      records: [
+        { id: 1, task_id: 41, file_name: 'report.md', is_deleted: false },
+        { id: 2, task_id: 41, file_name: 'chart.png', is_deleted: false }
+      ],
+      page: 1,
+      size: 100,
+      total: 2
+    })
+
+    mount(NeedsMe)
+    await vi.waitFor(() => expect(group('review')).not.toBeNull())
+    expect(group_count('review')).toBe('1')
+    expect(group('review')?.textContent).toContain('生成报告')
+    expect(group('review')?.textContent).toContain('已生成 2 个产出，请检查')
+    expect(document.body.textContent).not.toContain('没有产出的完成')
+
+    group('review')?.querySelector<HTMLAnchorElement>('.nrow')?.click()
+    await nextTick()
+    app?.unmount()
+    app = null
+    document.body.replaceChildren()
+
+    mount(NeedsMe)
+    await vi.waitFor(() => expect(group('review')).toBeNull())
+  })
+
+  it('未读通知进入普通通知组；分组按 等待确认→等待补充→执行异常→等待验收→普通通知 排序', async () => {
+    set_tasks([
+      task({ id: 51, title: '待确认计划', status: 'planning', stage: 'working' }),
+      task({ id: 52, title: '待回答', status: 'waiting_input', stage: 'person/answer' }),
+      task({ id: 53, title: '执行失败', status: 'error', stage: 'working' }),
+      task({ id: 54, title: '已完成报告', status: 'done', stage: 'ended' })
+    ])
+    resource_mocks.listOutputs.mockResolvedValue({
+      records: [{ id: 9, task_id: 54, file_name: 'out.md', is_deleted: false }],
+      page: 1,
+      size: 100,
+      total: 1
+    })
+    notification_mocks.listNotifications.mockResolvedValue({
+      records: [
+        {
+          id: 3,
+          type: 'task_done',
+          title: '任务完成通知',
+          content: '报告已生成',
+          task_id: 54,
+          is_read: false,
+          read_at: null,
+          created_at: '2026-12-22T10:00:00Z'
+        }
+      ],
+      page: 1,
+      size: 20,
+      total: 1
+    })
+
+    mount(NeedsMe)
+    await vi.waitFor(() => expect(group('notifications')).not.toBeNull())
+
+    const order = Array.from(document.body.querySelectorAll<HTMLElement>('.grp')).map(
+      (el) => el.getAttribute('data-group')
+    )
+    expect(order).toEqual(['confirm', 'supplement', 'exception', 'review', 'notifications'])
+    expect(group('notifications')?.textContent).toContain('任务完成通知')
+    expect(group('notifications')?.textContent).toContain('报告已生成')
+
+    group('notifications')?.querySelector<HTMLAnchorElement>('.nrow')?.click()
+    await nextTick()
+    expect(notification_mocks.markNotificationRead).toHaveBeenCalledWith(3)
   })
 })
 

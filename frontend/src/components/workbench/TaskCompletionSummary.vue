@@ -8,10 +8,12 @@
  * verification / command steps）；本组件只负责展示与上抛动作，不取数、不造数。
  */
 import type { OutputItem } from '@/api/resource'
+import type { DiffLine } from '@/react/chat/types'
 import type { TaskCompletionSummaryView } from './completionSummary'
 import CompletionArtifactList from './CompletionArtifactList.vue'
 import CompletionVerificationList from './CompletionVerificationList.vue'
 import CompletionNextActions from './CompletionNextActions.vue'
+import FileChangeReview from './FileChangeReview.vue'
 
 const props = defineProps<{
   summary: TaskCompletionSummaryView
@@ -23,10 +25,30 @@ const emit = defineEmits<{
   'open-changes': []
   'continue-optimize': []
   'view-process': []
+  'open-diff': [path: string, language: string, lines: DiffLine[]]
+  'open-file': [path: string]
+  'open-directory': [path: string]
+  'view-source': [step_order: number | null]
 }>()
 
 function on_open_output(output: OutputItem): void {
   emit('open-output', output)
+}
+
+function on_open_diff(path: string, language: string, lines: DiffLine[]): void {
+  emit('open-diff', path, language, lines)
+}
+
+function on_open_file(path: string): void {
+  emit('open-file', path)
+}
+
+function on_open_directory(path: string): void {
+  emit('open-directory', path)
+}
+
+function on_view_source(step_order: number | null): void {
+  emit('view-source', step_order)
 }
 </script>
 
@@ -134,6 +156,14 @@ function on_open_output(output: OutputItem): void {
         >
           {{ note }}
         </p>
+        <FileChangeReview
+          v-if="props.summary.file_review.rows.length"
+          :review="props.summary.file_review"
+          @open-diff="on_open_diff"
+          @open-file="on_open_file"
+          @open-directory="on_open_directory"
+          @view-source="on_view_source"
+        />
       </div>
     </section>
 

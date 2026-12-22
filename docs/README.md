@@ -13,6 +13,8 @@
 | [05-roadmap-and-checklist.md](./05-roadmap-and-checklist.md) | 落地顺序、验收标准、常见坑、与 harness 主项目的整合点 | 执行 |
 | [06-learning-adaptation-design.md](./06-learning-adaptation-design.md) | 学习与适应升级设计：反馈信号、记忆效用校准、混合检索、终态 Reflect、技能草案审核、评测闭环（不含 RL / 微调） | 后端 / 产品 |
 | [learning-adaptation-ops.md](./learning-adaptation-ops.md) | 学习与适应运维手册：开关总表与回滚矩阵、启用顺序、显式评价/LA-14 提案/自动降级/效用衰减、指标端点与故障处理 | 运维 / 后端 |
+| [p1c-workflow-acceptance.md](./p1c-workflow-acceptance.md) | P1-C 完整工作流验收表：10 个场景的后端状态 / UI 状态 / 用户能否理解 / 是否阻塞发布 + 自动化证据与缺口 | 验收 / 发布 |
+| [p4-release-readiness.md](./p4-release-readiness.md) | P4 面向更多个人用户发布门槛清单：体验门槛映射、发布前必须实机验收项与门禁命令 | 发布 / 运维 |
 
 ## 材料来源
 

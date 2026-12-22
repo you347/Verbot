@@ -14,6 +14,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { pinia } from '@/stores/pinia'
 import { useAuthStore } from '@/stores/auth'
 import { parse_task_deep_link } from '@/api/desktop'
+import { is_onboarding_completed } from '@/utils/onboarding'
 import AppLayout from '@/components/AppLayout.vue'
 
 /** 应用标题后缀 */
@@ -284,6 +285,13 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: false, title: '登录' }
   },
   {
+    // P2-A 首次使用引导：独立整页（不挂 AppLayout），完成后进入工作台
+    path: '/welcome',
+    name: 'welcome',
+    component: () => import('@/views/Welcome.vue'),
+    meta: { requiresAuth: true, title: '欢迎使用' }
+  },
+  {
     // 独立预览页（右栏「在外部打开」）：不挂 AppLayout，供 window.open / Tauri 独立窗口加载。
     path: '/preview',
     name: 'preview',
@@ -336,7 +344,19 @@ router.beforeEach(async (to) => {
     if (typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')) {
       return redirect
     }
+    if (!is_onboarding_completed()) return { name: 'welcome' }
     return { name: 'dashboard' }
+  }
+  // P2-A 首次使用引导：未完成时进入工作台前先走引导；模型设置等设置页与独立窗口放行
+  if (
+    requiresAuth &&
+    token &&
+    to.name !== 'welcome' &&
+    !is_onboarding_completed() &&
+    !to.path.startsWith('/settings') &&
+    !['pet', 'preview', 'beui'].includes(String(to.name ?? ''))
+  ) {
+    return { name: 'welcome' }
   }
   return true
 })

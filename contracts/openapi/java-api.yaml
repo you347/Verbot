@@ -1107,6 +1107,40 @@ paths:
         '403':
           description: 模型被 Agent 引用，禁止删除
 
+  /api/v1/models/{model_id}/test:
+    post:
+      operationId: modelTestConnection
+      tags:
+        - model
+      summary: 测试模型连接
+      description: |
+        使用该模型配置发送一次最小 OpenAI 兼容请求（chat/completions）验证连通性，
+        供 Windows 首次引导与模型设置页使用（2026-12-22 追加）。
+        返回可行动结果码（data.ok / data.reason_code）；连接失败仍以 HTTP 200 + data.ok=false 表达。
+        安全边界：不返回 API Key、Authorization 头、完整响应体或内部服务拓扑。
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          description: 模型 ID（必须属于当前用户）
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 测试完成（连通性见 data.ok / data.reason_code）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ModelTestResult'
+        '403':
+          description: 模型不存在或不属于当前用户
+
   # ===========================================================================
   # 五、Agent 管理接口（tag: agent）
   # ===========================================================================
@@ -11446,6 +11480,38 @@ components:
         sort_order:
           type: integer
           description: 输入条展示排序
+
+    ModelTestResult:
+      type: object
+      description: 模型连接测试结果（POST /api/v1/models/{model_id}/test；不含密钥/拓扑）
+      required:
+        - ok
+        - reason_code
+        - message
+        - latency_ms
+      properties:
+        ok:
+          type: boolean
+          description: 是否连通
+        reason_code:
+          type: string
+          enum:
+            - ok
+            - not_configured
+            - invalid_key
+            - model_not_found
+            - rate_limited
+            - upstream_error
+            - unreachable
+            - http_error
+          description: 可行动结果码
+        message:
+          type: string
+          description: 用户可读说明（不含密钥）
+        latency_ms:
+          type: integer
+          format: int64
+          description: 往返耗时（毫秒）；未发出请求时为 0
 
     # ---------------------------------------------------------------------
     # Agent（文档第五节）

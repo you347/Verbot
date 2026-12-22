@@ -81,3 +81,25 @@ export function updateModel(id: number, payload: ModelUpdateRequest): Promise<Mo
 export function deleteModel(id: number): Promise<null> {
   return http.delete<null>(`/api/v1/models/${id}`)
 }
+
+/** 模型连接测试结果（POST /api/v1/models/{id}/test；不含密钥/拓扑） */
+export interface ModelTestResult {
+  ok: boolean
+  reason_code:
+    | 'ok'
+    | 'not_configured'
+    | 'invalid_key'
+    | 'model_not_found'
+    | 'rate_limited'
+    | 'upstream_error'
+    | 'unreachable'
+    | 'http_error'
+    | string
+  message: string
+  latency_ms: number
+}
+
+/** 测试模型连接（最小 chat/completions 调用；由后端执行，不暴露密钥） */
+export function testModelConnection(id: number): Promise<ModelTestResult> {
+  return http.post<ModelTestResult>(`/api/v1/models/${id}/test`, {})
+}

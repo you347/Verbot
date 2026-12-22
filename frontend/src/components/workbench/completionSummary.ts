@@ -14,6 +14,7 @@ import type { OutputItem } from '@/api/resource'
 import type { TaskStepVerification } from '@/api/task'
 import type { TaskChangeOverview } from '@/react/chat/changeMapping'
 import { format_evidence_size, verification_view } from './verification'
+import { build_file_change_review, type FileChangeReviewView } from './fileChangeReview'
 import type { WorkbenchStep, WorkbenchTaskCard, WorkbenchTaskHeader } from './types'
 
 export type CompletionOutcome = 'done' | 'failed' | 'cancelled'
@@ -66,6 +67,8 @@ export interface TaskCompletionSummaryView {
   outputs_state: 'ready' | 'error'
   outputs_error: string
   changes: CompletionChangesView
+  /** P1-B 文件变更审查行（只读；无证据时 rows 为空） */
+  file_review: FileChangeReviewView
   verifications: CompletionVerificationItem[]
   can_view_changes: boolean
   can_view_process: boolean
@@ -563,6 +566,12 @@ export function build_task_completion_summary(
     changes,
     input.changes
   )
+  const file_review = build_file_change_review({
+    overview: input.changes,
+    steps: input.steps ?? [],
+    loading: Boolean(input.changes_loading),
+    error: input.changes_error ?? ''
+  })
 
   return {
     outcome,
@@ -577,6 +586,7 @@ export function build_task_completion_summary(
     outputs_state: outputs_block.state,
     outputs_error: outputs_block.error,
     changes,
+    file_review,
     verifications,
     can_view_changes: changes.state === 'ready' && changes.has_changes,
     can_view_process: (input.steps ?? []).length > 0

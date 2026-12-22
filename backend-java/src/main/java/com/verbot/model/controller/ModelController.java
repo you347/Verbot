@@ -4,6 +4,8 @@ import com.verbot.common.api.ApiResponse;
 import com.verbot.model.dto.request.ModelCreateRequest;
 import com.verbot.model.dto.request.ModelUpdateRequest;
 import com.verbot.model.dto.response.ModelItem;
+import com.verbot.model.dto.response.ModelTestResult;
+import com.verbot.model.service.ModelConnectionService;
 import com.verbot.model.service.ModelService;
 
 import jakarta.validation.Valid;
@@ -31,9 +33,11 @@ import java.util.List;
 public class ModelController {
 
     private final ModelService modelService;
+    private final ModelConnectionService modelConnectionService;
 
-    public ModelController(ModelService modelService) {
+    public ModelController(ModelService modelService, ModelConnectionService modelConnectionService) {
         this.modelService = modelService;
+        this.modelConnectionService = modelConnectionService;
     }
 
     /** GET /api/v1/models —— 模型列表（默认只含启用项）。 */
@@ -61,5 +65,14 @@ public class ModelController {
     public ApiResponse<Void> delete(@PathVariable("model_id") long modelId) {
         modelService.delete(modelId);
         return ApiResponse.ok();
+    }
+
+    /**
+     * POST /api/v1/models/{model_id}/test —— 连接测试（首次引导 / 模型设置）。
+     * 返回可行动结果（ok / unreachable / invalid_key / model_not_found 等），不泄露密钥。
+     */
+    @PostMapping("/{model_id}/test")
+    public ApiResponse<ModelTestResult> test(@PathVariable("model_id") long modelId) {
+        return ApiResponse.ok(modelConnectionService.test(modelId));
     }
 }

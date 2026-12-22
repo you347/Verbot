@@ -39,7 +39,7 @@ import type { ChatTurnItem } from '@/react/zones/ChatTurnRail'
 import ExecutionTree from './ExecutionTree.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import { verification_index_from_events } from './verification'
-import { build_task_completion_summary } from './completionSummary'
+import { build_task_presentation } from './taskPresentation'
 import TaskCompletionSummary from './TaskCompletionSummary.vue'
 import type { OutputItem } from '@/api/resource'
 import type {
@@ -115,10 +115,11 @@ const emit = defineEmits<{
   'open-diff': [path: string, language: string, lines: DiffLine[]]
   /** 终端块 → 右侧面板终端标签 */
   'open-terminal': [payload: TerminalOpenPayload]
-  /** P1-A 完成摘要：打开产出 / 文件 / 变更 / 继续优化 */
+  /** P1-A/P1-B：打开产出 / 文件 / 变更 / 目录 / 继续优化 */
   'open-output': [output: OutputItem]
   'open-files': []
   'open-changes': []
+  'open-directory': [path: string]
   'continue-optimize': []
 }>()
 
@@ -128,6 +129,10 @@ function on_open_file(path: string, line?: number): void {
 
 function on_open_diff(path: string, language: string, lines: DiffLine[]): void {
   emit('open-diff', path, language, lines)
+}
+
+function on_open_directory(path: string): void {
+  emit('open-directory', path)
 }
 
 function on_open_terminal(payload: TerminalOpenPayload): void {
@@ -354,26 +359,6 @@ const other_task_approvals = computed(() => {
   return task_store.pendingPermissions.filter((item) => item.task_id !== task_id).length
 })
 
-/** 阶段标签（真实任务状态驱动，不编造） */
-const phase_label = computed(() => {
-  const status = String(props.header?.status ?? '')
-  if (status === 'planning') return '正在规划'
-  if (status === 'retrying') return '正在重试'
-  return ''
-})
-
-/** 有失败步骤：失败必须在会话流里露出来（不折进思考链） */
-const failed_step = computed(() =>
-  props.steps.find((s) => ['error', 'failed'].includes(String(s.status))) ?? null
-)
-
-/** 任务级错误：错误根因外露（硬禁止第 3 条） */
-const task_error = computed(() => {
-  if (!props.header) return ''
-  if (!['error', 'failed'].includes(String(props.header.status))) return ''
-  return props.header.error_message || ''
-})
-
 /**
  * L1 收尾结论：任务完成且没有 assistant 消息时，用 result_summary 作为 Agent 结论。
  * 有 assistant 消息则以消息为准，不重复展示。
@@ -437,11 +422,13 @@ const current_task_card = computed(
   () => props.tasks.find((t) => t.id === props.header?.id) ?? null
 )
 
-const completion_summary = computed(() => {
-  const task = props.header
-  if (!task) return null
-  return build_task_completion_summary({
-    task,
+/**
+ * P3 任务展示模型：统一收拢状态/活动/步骤/产出/变更/验证/完成摘要投影。
+ * 纯派生，不改写后端状态（presentation.status 永远是 TaskDetail 原值）。
+ */
+const presentation = computed(() =>
+  build_task_presentation({
+    task: props.header,
     task_card: current_task_card.value,
     steps: props.steps,
     verification_by_step: verification_by_step.value,
@@ -449,9 +436,22 @@ const completion_summary = computed(() => {
     outputs_error: props.outputs_error,
     changes: change_overview.value,
     changes_loading: change_overview_loading.value,
-    changes_error: change_overview_error.value
+    changes_error: change_overview_error.value,
+    live_step_order: props.live_step_order,
+    live_progress: props.live_progress
   })
-})
+)
+
+/** 阶段标签（真实任务状态驱动，不编造） */
+const phase_label = computed(() => presentation.value?.activity.phase_label ?? '')
+
+/** 有失败步骤：失败必须在会话流里露出来（不折进思考链） */
+const failed_step = computed(() => presentation.value?.activity.failed_step ?? null)
+
+/** 任务级错误：错误根因外露（硬禁止第 3 条） */
+const task_error = computed(() => presentation.value?.activity.error_text ?? '')
+
+const completion_summary = computed(() => presentation.value?.completion ?? null)
 
 /** 「查看执行过程」：滚回本任务执行树并短暂高亮（不造流程、不改数据） */
 function scroll_to_process(): void {
@@ -833,6 +833,10 @@ defineExpose({ scroll_el: () => stream_ref.value })
           @open-output="emit('open-output', $event)"
           @open-files="emit('open-files')"
           @open-changes="emit('open-changes')"
+          @open-diff="on_open_diff"
+          @open-file="on_open_file"
+          @open-directory="on_open_directory"
+          @view-source="scroll_to_process"
           @continue-optimize="emit('continue-optimize')"
           @view-process="scroll_to_process"
         />

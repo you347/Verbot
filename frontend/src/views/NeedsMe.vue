@@ -22,23 +22,79 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { stageLabel, type TaskListItem } from '@/api/task'
+import { listOutputs } from '@/api/resource'
 import { useTaskStore } from '@/stores/task'
 import { useClarifyStore } from '@/stores/clarify'
+import { useNotificationStore } from '@/stores/notification'
 import { status_meta } from '@/utils/status'
 import PageHeader from '@/components/pages/PageHeader.vue'
 
 const router = useRouter()
 const task_store = useTaskStore()
 const clarify_store = useClarifyStore()
+const notification_store = useNotificationStore()
 
 /** 刷新失败原因：非空即展示在页面上，不静默吞错 */
 const load_error = ref('')
 
-/** 顶部「刷新」：只调既有 fetchTasks，口径与工作台一致 */
+/* ------------------------------ P2-B 个人收件箱数据 ------------------------------ */
+
+/** 已完成任务关联的产出数量（真实 GET /outputs；与任务列表一样允许失败降级，不造数） */
+const outputs_by_task = ref<Map<number, number>>(new Map())
+
+/** 「等待验收」本地已检查集合：点击行进入任务后不再重复提醒（只记本地偏好） */
+const ACCEPTED_KEY = 'verbot.inbox.accepted'
+function read_accepted(): Set<number> {
+  try {
+    const raw = localStorage.getItem(ACCEPTED_KEY)
+    const parsed = raw ? (JSON.parse(raw) as unknown) : []
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)))
+  } catch {
+    return new Set()
+  }
+}
+const accepted_ids = ref<Set<number>>(read_accepted())
+function persist_accepted(): void {
+  try {
+    localStorage.setItem(ACCEPTED_KEY, JSON.stringify([...accepted_ids.value]))
+  } catch {
+    // 隐私模式：仅本次页面内生效
+  }
+}
+function mark_accepted(task_id: number): void {
+  if (accepted_ids.value.has(task_id)) return
+  const next = new Set(accepted_ids.value)
+  next.add(task_id)
+  accepted_ids.value = next
+  persist_accepted()
+}
+
+async function fetch_inbox_sources(): Promise<void> {
+  const [outputs_result] = await Promise.allSettled([
+    listOutputs({ page: 1, size: 100 }),
+    notification_store.fetchNotifications({ page: 1, size: 20 })
+  ])
+  if (outputs_result.status === 'fulfilled') {
+    const map = new Map<number, number>()
+    for (const output of outputs_result.value.records ?? []) {
+      if (output.is_deleted || output.task_id == null) continue
+      map.set(output.task_id, (map.get(output.task_id) ?? 0) + 1)
+    }
+    outputs_by_task.value = map
+  } else {
+    outputs_by_task.value = new Map()
+  }
+}
+
+/** 顶部「刷新」：任务列表 + 产出/通知来源；失败可见，不静默 */
 async function refresh(): Promise<void> {
   load_error.value = ''
   try {
-    await task_store.fetchTasks({ page: 1, size: 50 })
+    await Promise.all([
+      task_store.fetchTasks({ page: 1, size: 50 }),
+      fetch_inbox_sources()
+    ])
   } catch (error) {
     load_error.value = error instanceof Error && error.message ? error.message : '刷新失败，请稍后重试'
   }
@@ -52,13 +108,19 @@ onMounted(() => {
 
 interface NeedsRow {
   key: string
-  task_id: number
-  session_id: string | null
+  task_id?: number | null
+  session_id?: string | null
   title: string
   detail: string
   sub?: string
   /** 状态点颜色（来自 status_meta 的 --st-* 令牌） */
   tone: string
+  /** 自定义跳转目标（通知等非任务行） */
+  to?: string
+  /** 点击后执行的轻量副作用（标记已读 / 验收） */
+  on_click?: () => void
+  /** 排序时间戳（等待验收按完成时间倒序） */
+  time?: number
 }
 
 /** 从已加载任务列表里补出会话标识（实时 slice 只带 task_id） */
@@ -83,11 +145,17 @@ function task_row(task: TaskListItem): NeedsRow {
   }
 }
 
-/** 行点击目标：有 session_id 进聊天页并带 ?task=，否则回工作台（与全局口径一致） */
+/** 行点击目标：自定义目标优先；任务行有 session_id 进聊天页并带 ?task=，否则回工作台 */
 function row_to(row: NeedsRow): string {
+  if (row.to) return row.to
+  if (row.task_id == null) return '/needs-me'
   return row.session_id
     ? `/chat/${encodeURIComponent(row.session_id)}?task=${row.task_id}`
     : `/dashboard?task=${row.task_id}`
+}
+
+function on_row_click(row: NeedsRow): void {
+  row.on_click?.()
 }
 
 /* ---------------------------------- 分组 ---------------------------------- */
@@ -95,13 +163,6 @@ function row_to(row: NeedsRow): string {
 /** 待你回答（person/answer） */
 const answer_rows = computed<NeedsRow[]>(() =>
   task_store.tasks.filter((t) => t.stage === 'person/answer').map(task_row)
-)
-
-/** 待恢复 / 已暂停（person/recovery、person/paused） */
-const recovery_rows = computed<NeedsRow[]>(() =>
-  task_store.tasks
-    .filter((t) => t.stage === 'person/recovery' || t.stage === 'person/paused')
-    .map(task_row)
 )
 
 /**
@@ -159,14 +220,80 @@ const clarify_rows = computed<NeedsRow[]>(() => {
   return rows
 })
 
-/** 分组只渲染有真实数据来源、且非空的组，并显示各自数量 */
+/** 执行异常：失败任务 + 待恢复 / 已暂停（同一任务只出现一次） */
+const exception_rows = computed<NeedsRow[]>(() => {
+  const rows: NeedsRow[] = []
+  for (const task of task_store.tasks) {
+    const status = String(task.status ?? '')
+    const is_error = status === 'error' || status === 'failed'
+    const is_recovery = task.stage === 'person/recovery' || task.stage === 'person/paused'
+    if (!is_error && !is_recovery) continue
+    const recovery_label = task.stage === 'person/paused' ? '任务已暂停，等待你恢复' : '执行中断，等待你恢复'
+    const detail = is_error
+      ? task.stage && task.stage.startsWith('person/')
+        ? `执行失败 · ${recovery_label}`
+        : '执行异常，请查看失败原因'
+      : recovery_label
+    rows.push({
+      ...task_row(task),
+      detail,
+      tone: is_error ? 'var(--st-error)' : 'var(--st-waiting)'
+    })
+  }
+  return rows
+})
+
+/** 等待验收：已完成且真实有产出、未在本地标记已检查的任务 */
+const pending_acceptance_rows = computed<NeedsRow[]>(() => {
+  const rows: NeedsRow[] = []
+  for (const task of task_store.tasks) {
+    if (!['done', 'completed'].includes(String(task.status ?? ''))) continue
+    const output_count = outputs_by_task.value.get(task.id) ?? 0
+    if (output_count <= 0 || accepted_ids.value.has(task.id)) continue
+    const time = Date.parse(task.completed_at ?? task.created_at) || 0
+    rows.push({
+      ...task_row(task),
+      key: `review-${task.id}`,
+      detail: `已生成 ${output_count} 个产出，请检查`,
+      tone: 'var(--st-done)',
+      time,
+      on_click: () => mark_accepted(task.id)
+    })
+  }
+  return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0))
+})
+
+/** 普通通知：未读通知（个人收件箱最末优先级） */
+const notification_rows = computed<NeedsRow[]>(() =>
+  notification_store.notifications
+    .filter((item) => !item.is_read)
+    .slice(0, 10)
+    .map((item) => ({
+      key: `notify-${item.id}-${item.created_at}`,
+      title: item.title || '通知',
+      detail: item.content || '',
+      tone: 'var(--st-idle)',
+      to: '/messages',
+      on_click: () => {
+        if (item.id > 0) {
+          void notification_store.markRead(item.id).catch(() => undefined)
+        }
+      }
+    }))
+)
+
+/**
+ * 个人待办收件箱分组（固定优先级）：
+ * 等待确认 → 等待补充 → 执行异常 → 等待验收 → 普通通知。
+ * 只渲染有真实数据来源且非空的组。
+ */
 const groups = computed(() =>
   [
-    { key: 'answer', title: '待你回答', rows: answer_rows.value },
-    { key: 'recovery', title: '待恢复 / 已暂停', rows: recovery_rows.value },
-    { key: 'plan', title: '计划待确认', rows: plan_rows.value },
-    { key: 'permission', title: '工具待审批', rows: permission_rows.value },
-    { key: 'clarify', title: '澄清待确认', rows: clarify_rows.value }
+    { key: 'confirm', title: '等待确认', rows: [...plan_rows.value, ...permission_rows.value] },
+    { key: 'supplement', title: '等待补充', rows: [...clarify_rows.value, ...answer_rows.value] },
+    { key: 'exception', title: '执行异常', rows: exception_rows.value },
+    { key: 'review', title: '等待验收', rows: pending_acceptance_rows.value },
+    { key: 'notifications', title: '普通通知', rows: notification_rows.value }
   ].filter((group) => group.rows.length > 0)
 )
 
@@ -180,7 +307,7 @@ function go_dashboard(): void {
 
 <template>
   <div class="verbot-page needs">
-    <PageHeader title="需要我" desc="集中处理等你回答、恢复、确认与审批的事项">
+    <PageHeader title="需要我" desc="个人工作收件箱：等待确认、等待补充、执行异常、等待验收与最近通知">
       <button
         type="button"
         class="needs__refresh"
@@ -212,7 +339,7 @@ function go_dashboard(): void {
           </header>
           <ul class="grp__list">
             <li v-for="row in group.rows" :key="row.key" class="grp__item">
-              <RouterLink :to="row_to(row)" class="nrow">
+              <RouterLink :to="row_to(row)" class="nrow" @click="on_row_click(row)">
                 <i class="nrow__dot" :style="{ background: row.tone }" aria-hidden="true" />
                 <span class="nrow__body">
                   <span class="nrow__title">{{ row.title }}</span>
@@ -232,7 +359,7 @@ function go_dashboard(): void {
       >
         <p class="needs__empty-title">目前没有需要你处理的事项</p>
         <p class="needs__empty-desc">
-          待你回答、待恢复、待确认的计划、待审批的工具与澄清都会出现在这里。
+          等待确认的计划/审批、等待补充的澄清/回答、执行异常、等待验收的产出与未读通知都会出现在这里。
         </p>
         <button type="button" class="needs__to-dashboard" @click="go_dashboard">回到工作台</button>
       </div>

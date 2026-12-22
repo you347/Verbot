@@ -11,6 +11,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import type { PermissionMode } from '@/api/task'
 
 const THEME_KEY = 'verbot-theme'
 const FONTS_KEY = 'verbot-fonts'
@@ -123,8 +124,10 @@ export const useUiStore = defineStore('ui', () => {
   const side_open = ref(false)
   /** 桌面端左侧栏折叠（>768px 生效；持久化，默认展开） */
   const side_collapsed = ref(read_sidebar_collapsed())
-  /** 工作台输入条的预填文本（由技能页等页面写入，Dashboard 消费后清空） */
+  /** 工作台输入条的预填文本（由技能页 / 首次引导写入，Dashboard 消费后清空） */
   const composer_prefill = ref('')
+  /** 预填任务的一次性权限（仅安全权限；如首次引导只读示例任务；消费后清空） */
+  const composer_prefill_permission = ref<PermissionMode | null>(null)
   const user_menu_anchor = ref<UserMenuAnchor | null>(null)
   /** 字体设置（P4） */
   const fonts = ref<FontSettings>(read_fonts())
@@ -339,6 +342,7 @@ export const useUiStore = defineStore('ui', () => {
     side_collapsed,
     toggleSideCollapsed,
     composer_prefill,
+    composer_prefill_permission,
     userMenuStyle
   }
 })

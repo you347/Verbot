@@ -35,6 +35,10 @@ export interface TaskChangeOverviewFile {
   step_order?: number | null
   status?: string | null
   evidence: 'snapshot' | 'step'
+  /** snapshot 文件明细：二进制/可截断 unified diff（steps 降级时为 null） */
+  binary?: boolean
+  diff?: string | null
+  diff_truncated?: boolean
 }
 
 export interface TaskChangeCounts {
@@ -130,7 +134,10 @@ function map_snapshot_overview_files(files: readonly ChangeFile[]): TaskChangeOv
       change_type,
       additions: safe_count(file.additions) ?? 0,
       deletions: safe_count(file.deletions) ?? 0,
-      evidence: 'snapshot'
+      evidence: 'snapshot',
+      binary: Boolean(file.binary),
+      diff: file.diff ?? '',
+      diff_truncated: Boolean(file.diff_truncated)
     }
     by_path.set(path, entry)
     out.push(entry)
@@ -195,6 +202,18 @@ async function fetch_task_change_overview(task_id: number): Promise<TaskChangeOv
       const change_set = await getTaskChangeSet(task_id, checkpoint.checkpoint_id)
       const snapshot_files = map_snapshot_overview_files(change_set?.files ?? [])
       if (snapshot_files.length) {
+        // 快照文件也尽量关联触碰来源（tool / step_order）；缺失则留给前端从 steps 匹配
+        const touched_by_path = new Map(
+          map_touched_overview_files(summary.touched_files ?? []).map((t) => [t.path, t])
+        )
+        for (const item of snapshot_files) {
+          const touched = touched_by_path.get(item.path)
+          if (touched) {
+            item.tool = touched.tool ?? null
+            item.step_order = touched.step_order ?? null
+            item.status = touched.status ?? null
+          }
+        }
         return {
           available: true,
           source: 'snapshot',

@@ -27,6 +27,9 @@ import QueueBar from '@/components/workbench/QueueBar.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
 import QuickActionWheel from '@/components/workbench/QuickActionWheel.vue'
 import WorkspaceZoneHost from '@/components/workbench/WorkspaceZoneHost.vue'
+import WorkbenchEmptyState, {
+  type WorkbenchEmptyRecentRow
+} from '@/components/workbench/WorkbenchEmptyState.vue'
 import InsightsZoneHost from '@/components/workbench/InsightsZoneHost.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import { resolveWorkspace } from '@/api/workspace'
@@ -90,6 +93,7 @@ import {
   is_permission_mode,
   sanitize_queue_permission
 } from '@/utils/permission'
+import { read_default_new_task_permission } from '@/utils/onboarding'
 
 const route = useRoute()
 const router = useRouter()
@@ -329,9 +333,21 @@ const composer_mode = ref<'plan' | 'goal'>('goal')
  */
 const composer_permission = ref<PermissionMode>(DEFAULT_NEW_TASK_PERMISSION)
 
-/** 每次进入新任务/新会话/选择任务时重置草稿，完全访问必须每次重新确认 */
+/** 每次进入新任务/新会话/选择任务时重置草稿（首次引导可选默认安全偏好；危险权限永不继承） */
 function reset_permission_draft(): void {
-  composer_permission.value = DEFAULT_NEW_TASK_PERMISSION
+  composer_permission.value = read_default_new_task_permission()
+}
+
+/** 消费跨页面预填（文本 + 一次性安全权限，如首次引导的只读示例任务）；消费后立即清空 */
+function consume_composer_prefill(): void {
+  if (ui.composer_prefill) {
+    composer_text.value = ui.composer_prefill
+    ui.composer_prefill = ''
+  }
+  if (ui.composer_prefill_permission) {
+    composer_permission.value = sanitize_queue_permission(ui.composer_prefill_permission)
+    ui.composer_prefill_permission = null
+  }
 }
 /** 输入条文本（可被空态建议胶囊预填） */
 const composer_text = ref('')
@@ -379,8 +395,9 @@ function apply_pill(prompt: string): void {
 /**
  * 有历史会话的用户进入新任务空态时，优先展示真实「最近的工作」，
  * 点击直接恢复该会话；没有历史时才回退到固定快捷入口作为新用户引导。
+ * P3：格式化后的行数据交给 WorkbenchEmptyState 纯展示，本页只负责派生与动作。
  */
-const recent_sessions = computed(() =>
+const recent_rows = computed<WorkbenchEmptyRecentRow[]>(() =>
   [...session_store.sessions]
     .sort((a, b) => {
       const ta = new Date(a.updated_at || a.last_message_at || 0).getTime()
@@ -388,12 +405,14 @@ const recent_sessions = computed(() =>
       return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0)
     })
     .slice(0, 4)
+    .map((s) => ({
+      session_id: s.session_id,
+      title: s.title || '',
+      status_label: s.last_task_status ? status_meta(s.last_task_status).label : '',
+      status_color: status_meta(s.last_task_status).color,
+      time_label: relative_time(s.updated_at || s.last_message_at)
+    }))
 )
-
-/** 最近会话状态中文标签（无任务状态时不显示，避免出现「未知」） */
-function recent_status_label(status: string | null): string {
-  return status ? status_meta(status).label : ''
-}
 
 /** 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前 / M 月 D 日 */
 function relative_time(iso: string | null | undefined): string {
@@ -1018,6 +1037,39 @@ function on_summary_continue_optimize(): void {
   })
 }
 
+/** P1-B：打开变更文件所在目录（桌面壳走资源管理器；浏览器降级复制路径） */
+async function on_change_open_directory(relative_path: string): Promise<void> {
+  const workspace =
+    task_store.current_task?.workspace_path || composer_workspace.value || ''
+  if (!workspace) {
+    ElMessage.info('当前任务没有工作区路径')
+    return
+  }
+  const normalized = String(relative_path ?? '').replace(/\\/g, '/')
+  const parent = normalized.split('/').slice(0, -1).join('/')
+  try {
+    const resolved = await resolveWorkspace(workspace)
+    const host_ws = resolved.host_path || resolved.normalized_path || workspace
+    const host_dir = parent
+      ? `${host_ws.replace(/[\\/]+$/, '')}\\${parent.replace(/\//g, '\\')}`
+      : host_ws
+    if (is_desktop()) {
+      const result = await desktop_open_in_explorer(host_dir)
+      if (result.ok) ElMessage.success('已在资源管理器打开所在目录')
+      else ElMessage.error(result.error || '打开资源管理器失败')
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(host_dir)
+      ElMessage.success(`浏览器模式无法打开资源管理器，目录已复制：${host_dir}`)
+    } catch {
+      ElMessage.info(`目录路径：${host_dir}`)
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '工作区路径解析失败')
+  }
+}
+
 /** 重置会话：清空当前会话本地存储并回到空态初始界面 */
 function handle_reset_session(): void {
   const sid = session_store.current_session_id
@@ -1334,10 +1386,7 @@ onMounted(() => {
    * 预填兜底：别的页面（如技能页「用这个技能建任务」）会先写 composer_prefill 再跳过来。
    * 那一刻本组件还没挂载，下面的 watch(new_task_open) 不会触发，所以挂载时再消费一次。
    */
-  if (ui.composer_prefill) {
-    composer_text.value = ui.composer_prefill
-    ui.composer_prefill = ''
-  }
+  consume_composer_prefill()
   /*
    * 会话页：/chat/:session_id（P4.5 侧栏历史唯一入口）。
    * 消息按会话拉取（跨 task 合并），任务详情只用于中栏头部/步骤。
@@ -1516,8 +1565,7 @@ function start_new_task(): void {
   reset_permission_draft()
   // 新聊天区 = 新会话：清空 stores/session 的当前会话与消息/任务，第一次提交时生成 session_id
   session_store.reset_current()
-  composer_text.value = ui.composer_prefill || ''
-  ui.composer_prefill = ''
+  consume_composer_prefill()
   composer_attachments.value = []
   // 新任务的工作区来自项目（侧栏已保证选中/创建）；未选中时保持空，发送前拦截。
   const project = project_store.selected_project
@@ -2274,14 +2322,15 @@ watch(
         <button type="button" class="wb__error-act" @click="retry_event_trace">重试</button>
       </div>
 
-      <!-- 空态：标题 + 居中 Composer（max 820）+ 最近的工作 / 新用户快捷入口 -->
-      <div v-if="selected_task_id == null" class="empty">
-        <div class="empty__hero">
-          <h1 class="empty__title">有什么交给我？</h1>
-          <p class="empty__sub">描述目标，Agent 会拆解步骤、调用工具，并把结果交付给你。</p>
-        </div>
-
-        <div class="empty__composer">
+      <!-- 空态：标题 + 居中 Composer（max 820）+ 最近的工作 / 新用户快捷入口（P3 拆为纯展示组件） -->
+      <WorkbenchEmptyState
+        v-if="selected_task_id == null"
+        :recent_rows="recent_rows"
+        :starter_pills="starter_pills"
+        @open-session="open_session_route"
+        @apply-pill="apply_pill"
+      >
+        <template #composer>
           <ComposerBar
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
@@ -2312,78 +2361,8 @@ watch(
             @open-zone="on_composer_open_zone"
             @submit="handle_submit"
           />
-        </div>
-
-        <!-- 有历史会话：展示真实「最近的工作」，替代固定建议胶囊 -->
-        <div v-if="recent_sessions.length" class="recent">
-          <div class="recent__head">
-            <span class="recent__title">最近的工作</span>
-          </div>
-          <ul class="recent__list">
-            <li v-for="s in recent_sessions" :key="s.session_id">
-              <button
-                type="button"
-                class="recent__item"
-                :title="s.title || '未命名会话'"
-                @click="open_session_route(s.session_id)"
-              >
-                <i
-                  class="recent__dot"
-                  :style="{ background: status_meta(s.last_task_status).color }"
-                  aria-hidden="true"
-                />
-                <span class="recent__name">{{ s.title || '未命名会话' }}</span>
-                <span class="recent__meta">
-                  {{ recent_status_label(s.last_task_status) }}
-                  <template v-if="recent_status_label(s.last_task_status) && (s.updated_at || s.last_message_at)">·</template>
-                  {{ relative_time(s.updated_at || s.last_message_at) }}
-                </span>
-              </button>
-            </li>
-          </ul>
-        </div>
-
-        <!-- 新用户：保留轻量快捷入口作为引导 -->
-        <div v-else class="empty__pills">
-          <span class="empty__pills-label">或者从这些开始</span>
-          <button
-            v-for="p in starter_pills"
-            :key="p.key"
-            type="button"
-            class="pill"
-            @click="apply_pill(p.prompt)"
-          >
-            <svg
-              class="pill__icon"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <template v-if="p.icon === 'folder'">
-                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-              </template>
-              <template v-else-if="p.icon === 'search'">
-                <circle cx="11" cy="11" r="6.5" />
-                <path d="m16 16 5 5" />
-              </template>
-              <template v-else-if="p.icon === 'doc'">
-                <path d="M7 3h7l4 4v14H7z" />
-                <path d="M14 3v4h4M10 12h5M10 16h5" />
-              </template>
-              <template v-else>
-                <path d="m8 8-4 4 4 4M16 8l4 4-4 4M13 5l-2 14" />
-              </template>
-            </svg>
-            {{ p.label }}
-          </button>
-        </div>
-      </div>
+        </template>
+      </WorkbenchEmptyState>
 
       <!-- 会话态 -->
       <template v-else>
@@ -2494,6 +2473,7 @@ watch(
           @open-output="open_preview"
           @open-files="on_summary_open_files"
           @open-changes="on_summary_open_changes"
+          @open-directory="on_change_open_directory"
           @continue-optimize="on_summary_continue_optimize"
           @stop="handle_stop"
           @retry="handle_retry"
@@ -2758,195 +2738,6 @@ watch(
 .wb__trace-degraded {
   background: var(--st-waiting-tint, rgba(227, 167, 47, 0.14));
   color: var(--st-waiting, #e3a72f);
-}
-
-/* ======================= 空态（v3 产品级收敛） ======================= */
-.empty {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  overflow-y: auto;
-  padding: clamp(32px, 6vh, 72px) 16px 48px;
-}
-
-.empty__hero {
-  width: 100%;
-  max-width: var(--content-w, 800px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin: 0 0 24px;
-  animation: emptyRise 200ms var(--ease-out) both;
-}
-
-.empty__title {
-  margin: 0;
-  text-align: center;
-  font-size: 28px;
-  font-weight: 550;
-  letter-spacing: -0.015em;
-  line-height: 38px;
-  text-wrap: balance;
-  color: var(--text);
-}
-
-.empty__sub {
-  margin: 8px 0 0;
-  text-align: center;
-  font-size: 14px;
-  line-height: 22px;
-  color: var(--text-2);
-  text-wrap: balance;
-}
-
-.empty__composer {
-  width: 100%;
-  max-width: var(--content-w, 800px);
-  animation: emptyRise 200ms var(--ease-out) 60ms both;
-}
-
-/* 新用户快捷入口：去胶囊化，改为轻量双列网格按钮 */
-.empty__pills {
-  width: 100%;
-  max-width: var(--content-w, 800px);
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 20px;
-  animation: emptyRise 200ms var(--ease-out) 110ms both;
-}
-
-.empty__pills-label {
-  grid-column: 1 / -1;
-  padding: 0 2px 2px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-3);
-}
-
-/* 空态分级入场：只动 transform / opacity，减弱动效走全局回退 */
-@keyframes emptyRise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-/* 单个快捷入口：中性色、小圆角、默认无背景 */
-.pill {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: transparent;
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--text-2);
-  cursor: pointer;
-  transition:
-    background 120ms var(--ease-out),
-    border-color 120ms var(--ease-out),
-    color 120ms var(--ease-out);
-}
-.pill:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-.pill__icon {
-  flex: none;
-  color: var(--text-3);
-}
-.pill:hover .pill__icon {
-  color: var(--text-2);
-}
-
-/* ======================= 空态「最近的工作」 ======================= */
-.recent {
-  width: 100%;
-  max-width: var(--content-w, 800px);
-  margin-top: 28px;
-  animation: emptyRise 200ms var(--ease-out) 110ms both;
-}
-
-.recent__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 0 2px 8px;
-}
-
-.recent__title {
-  font-size: 12px;
-  font-weight: var(--fw-medium);
-  line-height: 18px;
-  color: var(--text-3);
-}
-
-.recent__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.recent__item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-  transition: background 120ms var(--ease-out);
-}
-
-.recent__item:hover {
-  background: var(--surface-hover);
-}
-
-.recent__dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.recent__name {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  line-height: 20px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.recent__meta {
-  flex: none;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
 }
 
 /* ======================= 会话态顶部工具条（单行折叠入口） ======================= */

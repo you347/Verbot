@@ -115,6 +115,7 @@ const needs_count = computed(() => {
   const ids = new Set<number>()
   for (const task of task_store.tasks) {
     if (String(task.stage ?? '').startsWith('person/')) ids.add(task.id)
+    if (['error', 'failed'].includes(String(task.status ?? ''))) ids.add(task.id)
   }
   if (task_store.plan_review) ids.add(task_store.plan_review.task_id)
   for (const perm of task_store.pendingPermissions) ids.add(perm.task_id)
