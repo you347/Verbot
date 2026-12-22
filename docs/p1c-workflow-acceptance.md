@@ -64,3 +64,22 @@
 | 3 | 桌面回归：深浅主题 × 新任务/完成态；768/1320 断点两侧；输入区/权限菜单/diff 抽屉；Teleport 定位/Esc/焦点返回 | 待填 | 无错位/裁切；Esc 关闭且焦点回到触发按钮 | 待填 | 待填 | 待填 | 待填 |
 | 4 | 隔离测试环境：WS 断线恢复 + 受控服务重启 | 待填 | 界面如实显示继续/失败/需重试；无伪造进度 | 待填 | 待填 | 待填 | 待填 |
 | 5 | 干净 Windows 分发验收：未看过开发文档的用户仅凭安装包+最短说明完成安装/配置模型/选工作区/只读任务/查看结果/卸载 | 待填 | 全流程无需口头指导（或记录卡点与指导内容） | 待填 | 待填 | 待填 | 待填 |
+
+## 五、本轮候选版本实机验收记录（2026-12-22，待修复后复验）
+
+**候选版本**：`80c71765`（含验收修复：`tauri.conf.json` 补空 `plugins.updater`；权限菜单 Esc/选择后焦点返回）；前端 live 预览 `localhost:5175`（Vite）、Java `8082`、Python `8000`；证据目录 `C:\Users\Lenovo\Desktop\Verbot-Acceptance-20261222`。测试账号：本地公开演示账号 `demo`。验收机：Windows 11 26100，headless Chrome 159（CDP，1440/1320/1319/768/767），Tauri release exe（SHA256 `F30B8206…F87D6A`）。
+
+| # | 场景 | 任务 ID | 预期结果 | 实测结果 | 预期/实测差异 | 结论 |
+|---|---|---|---|---|---|---|
+| 1a | 真实模型 Plan：新建 → 专用验收工作区 → 计划/确认 → 生成报告/改样例/检查 | 15 | 计划经确认后落盘 report.md、修改 sample-notes.md 并执行检查 | 模型读取 2 文件并提问确认；点击「确认执行」后 file_write 被「Plan 只读模式」拒绝；二次确认选「切回执行模式」仍被拒绝；任务 `done`，结果卡标题「任务已完成」，正文「执行受阻」，0 产出/0 变更，磁盘未改 | **Plan 只读模式未随确认/切回执行生效；任务状态 done 与目标未达成矛盾** | **失败（阻塞对外分发）** |
+| 1b | 真实模型 Goal：生成报告 + 修改样例 + 回读检查 | 16 | 结果卡能判断改了什么/检查是否真跑/能否收下；差异与产出对照磁盘一致 | 磁盘：`sample-notes.md` 已改为「状态：已验收」并追加「验收：已通过」，`report.md` 1416 字节新建，`tasks.csv` 未改；任务 `error`（第 7 步 `apply_patch` 失败后 `file_edit`×2 + `file_write` 成功）；结果卡「任务失败」，产出列 `report.md`，**文件变更只列 `report.md` 新增，漏掉 `sample-notes.md` 修改**；写后校验失败（通过 3/失败 1，失败来自已纠正的 apply_patch）；无命令检查记录；差异面板打开可见 `report.md` diff | **改动汇总不完整（漏 modified）；中间失败步骤使最终已纠正任务判失败；正文自称「全部完成」与失败状态矛盾；无真实命令检查** | **失败（阻塞对外分发）** |
+| 1c | 模型连接测试（真实 DashScope） | — | 返回真实连通结果 | 首次引导点测试：`模型连接正常 · 750 ms`（修复前为「未配置模型 API 地址」） | 无 | 通过 |
+| 2 | 权限回归：完全访问后新任务/队列派生任务不继承，核对任务实际 `permission_mode` | 17,18,19,20 | 新任务与队列派生任务实际权限均非 danger | `GET /api/v1/tasks/{id}`：17=`danger_full_access`；同会话下一任务 18=`workspace_write`；19=`danger_full_access`；任务 19 运行中再发消息返回 40001（前端入队路径）；按队列 flush 清洗快照发送任务 20=`workspace_write` | 未通过 UI 真实驱动入队→flush 全流程（以 API 复现 40001 + flush 请求体），需复验时补 UI 队列截图 | 通过（API/任务记录级；UI 队列待补） |
+| 3a | 权限菜单 Teleport 定位 / Esc / 焦点返回 | — | 菜单贴近触发按钮且在视口内；Esc 关闭且焦点返回 | 1440：触发 rect `(823,785)-(964,813)`，浮层 `(604,499)-(964,777)`，在视口内；1320/768 同样在视口内；修复后 Esc 关闭 `focusReturned=true`、选择后返回触发器 | 修复前焦点不返回（已修）；仅浏览器验证，Tauri 窗口未完成 | 通过（浏览器级） |
+| 3b | 桌面/主题/断点回归 | — | 深/浅主题新任务与完成态、768/1320 两侧输入区/权限菜单/diff 抽屉 | 浏览器：浅/深主题截图；1320/1319/768/767 无横向溢出，输入区/元信息行可用；768 差异抽屉宽 420 且无溢出；**Tauri release exe 启动失败**：修复 updater 配置后 WebView2 崩溃（`0x8000FFFF`/浏览器进程 `msedge_elf.dll` 0x80000003，白窗），未签名 exe 经 Explorer 触发 SmartScreen | **Tauri 桌面壳无法启动，桌面主题/断点/抽屉实机验收未完成** | **失败/阻塞（桌面壳）** |
+| 4 | 断线恢复与受控服务重启 | — | 界面如实显示继续/失败/需重试 | 受控重启 Python 服务后页面 WebSocket 自动重连（日志 `user_id=1 当前连接数=1`）并可继续操作；CDP 模拟断网：出现「事件 Trace 已降级…重试」提示，但顶部状态仍显示「已同步」，恢复后 5s 内横幅未自动消失；**未在活动任务执行中断网/重启，未验证任务继续/失败/需重试** | 活动任务中断场景未验；离线时「已同步」徽标不准确 | **未通过（证据不足，需隔离环境复验）** |
+| 5 | 干净 Windows 分发验收 + 自动更新策略 | — | 新用户仅凭安装包+最短说明完成安装/配置/只读任务/卸载 | 未执行：无干净 Windows 环境与未看过文档的独立用户；release exe 未签名，Explorer 启动弹 SmartScreen「无法访问 SmartScreen/未知发布者」；自动更新首发关闭（空 `plugins.updater`、`createUpdaterArtifacts=false`），手动升级方式已写入 P4 | 分发验收全部待做；需真实证书签名与干净环境 | **阻塞对外分发** |
+
+**证据截图/数据**（`C:\Users\Lenovo\Desktop\Verbot-Acceptance-20261222`）：`01-login.png`、`02-after-login.png`、`03-onboarding-model.png`、`04-model-test.png`、`05-onboarding-workspace.png`、`06-onboarding-permission.png`、`07-onboarding-first-task.png`、`08-dashboard-empty.png`、`10-task-composed.png`、`11-task-submitted.png`、`12-task-plan-waiting.png`、`13-task-after-confirm.png`、`14-task-completed.png`、`15-task16-submitted.png`、`16-task16-completed.png`、`17-diff-panel.png`、`18-permission-menu-1440.png`、`19-width768.png`、`20-done-light-1440.png`、`21-empty-light-1440.png`、`23-offline.png`、`24-online-recovered.png`、`25-diff-drawer-768.png`、`task15.json`、`task16*.json`、磁盘文件 `sample-notes.md`/`report.md`/`tasks.csv`。
+
+**本轮验收结论**：代码合入门禁通过（另修复 2 个阻塞缺陷：release updater 空配置崩溃、权限菜单 Esc 焦点丢失），但**对外分发不通过**：存在 5 个必须修复/复验项——Plan 确认后无法切回执行写入；结果卡文件变更遗漏历史轮次修改且中间失败步骤把已纠正任务判失败/正文与状态矛盾；Tauri 桌面壳 WebView2 启动崩溃（白窗）+ 未签名 SmartScreen；活动任务断线/受控重启恢复未证且离线徽标仍显示「已同步」；干净 Windows 分发验收未执行。
