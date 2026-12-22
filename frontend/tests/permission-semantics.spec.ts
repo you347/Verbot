@@ -214,10 +214,13 @@ describe('PermissionMenu（评审图格式）', () => {
     trigger?.click()
     await nextTick()
 
-    const pop = host.querySelector('.perm-pop')
+    // 浮层 Teleport 到 body：避免祖先动画/包含块让 fixed 定位偏移到右上角
+    expect(host.querySelector('.perm-pop')).toBeNull()
+    const pop = document.body.querySelector('.perm-pop')
+    expect(pop).not.toBeNull()
     expect(pop?.textContent).toContain('如何批准 Agent 的操作？')
     expect(pop?.textContent).toContain('了解更多')
-    const options = Array.from(host.querySelectorAll<HTMLButtonElement>('.perm-opt'))
+    const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.perm-opt'))
     expect(options.map((el) => el.querySelector('.perm-opt__title')?.textContent)).toEqual([
       '手动审批',
       '自动审批',
@@ -245,6 +248,7 @@ describe('PermissionMenu（评审图格式）', () => {
     trigger?.click()
     await nextTick()
     expect(host.querySelector('.perm-pop')).toBeNull()
+    expect(document.body.querySelector('.perm-pop')).toBeNull()
   })
 
   it('旧任务未记录权限：只读显示「当前任务 · 未记录」', () => {
@@ -306,6 +310,9 @@ describe('P0 权限接线门禁', () => {
     )
     expect(COMPOSER_META).toContain('<PermissionMenu')
     expect(COMPOSER_META).toContain('@select="on_permission_select"')
+    // 浮层必须 Teleport 到 body，fixed 定位才以视口为基准（否则会受祖先动画包含块影响）
+    expect(PERMISSION_MENU).toContain('<Teleport to="body">')
+    expect(PERMISSION_MENU).toContain('pop_ref.value?.contains(event.target)')
     expect(COMPOSER).not.toContain('class="perm-pick"')
     expect(COMPOSER_META).not.toContain('class="perm-pick"')
     expect(COMPOSER).toContain('apply_permission_choice(')

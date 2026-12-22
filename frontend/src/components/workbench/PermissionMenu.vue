@@ -127,7 +127,9 @@ function choose(value: PermissionMode): void {
 
 function close_on_document_click(event: MouseEvent): void {
   if (!open.value) return
-  if (root_ref.value && event.target instanceof Node && root_ref.value.contains(event.target)) return
+  if (!(event.target instanceof Node)) return
+  // 浮层已 Teleport 到 body：触发器与浮层内部点击都不应触发关闭
+  if (root_ref.value?.contains(event.target) || pop_ref.value?.contains(event.target)) return
   close()
 }
 
@@ -230,84 +232,91 @@ const ICON_PATHS: Record<PermissionIcon, string[]> = {
       </svg>
     </button>
 
-    <Transition name="perm-pop">
-      <div
-        v-if="open && !locked"
-        ref="pop_ref"
-        class="perm-pop"
-        :style="pop_style"
-        role="menu"
-        aria-label="权限模式"
-      >
-        <div class="perm-pop__head">
-          <span>如何批准 Agent 的操作？</span>
-          <button
-            type="button"
-            class="perm-pop__help-btn"
-            :aria-expanded="help_open"
-            @click="help_open = !help_open"
-          >
-            {{ help_open ? '收起说明' : '了解更多' }}
-          </button>
-        </div>
+    <!--
+      Teleport 到 body：fixed 定位不再受祖先动画/包含块影响（例如空态入场动画的
+      transform 会让 fixed 相对祖先定位，导致菜单跑到窗口右上角/被裁切）。
+    -->
+    <Teleport to="body">
+      <Transition name="perm-pop">
+        <div
+          v-if="open && !locked"
+          ref="pop_ref"
+          class="perm-pop"
+          :style="pop_style"
+          role="menu"
+          aria-label="权限模式"
+          @keydown.esc="close"
+        >
+          <div class="perm-pop__head">
+            <span>如何批准 Agent 的操作？</span>
+            <button
+              type="button"
+              class="perm-pop__help-btn"
+              :aria-expanded="help_open"
+              @click="help_open = !help_open"
+            >
+              {{ help_open ? '收起说明' : '了解更多' }}
+            </button>
+          </div>
 
-        <div v-if="help_open" class="perm-pop__help">
-          <ul>
-            <li>手动审批：写文件、执行命令等重要操作由你确认。</li>
-            <li>自动审批：低风险操作自动通过，高风险或越界操作仍会询问你。</li>
-            <li>完全访问：仅对本次新任务生效，不继承到后续任务或排队消息。</li>
-            <li>只读：仅阅读与分析，不修改文件或执行命令。</li>
-          </ul>
-        </div>
+          <div v-if="help_open" class="perm-pop__help">
+            <ul>
+              <li>手动审批：写文件、执行命令等重要操作由你确认。</li>
+              <li>自动审批：低风险操作自动通过，高风险或越界操作仍会询问你。</li>
+              <li>完全访问：仅对本次新任务生效，不继承到后续任务或排队消息。</li>
+              <li>只读：仅阅读与分析，不修改文件或执行命令。</li>
+            </ul>
+          </div>
 
-        <div class="perm-list" role="none">
-          <button
-            v-for="option in PERMISSION_OPTIONS"
-            :key="option.value"
-            type="button"
-            class="perm-opt"
-            :class="{ 'is-danger': option.tone === 'danger', 'is-selected': option.value === modelValue }"
-            role="menuitemradio"
-            :aria-checked="option.value === modelValue"
-            @click="choose(option.value)"
-          >
-            <span class="perm-opt__icon" aria-hidden="true">
+          <div class="perm-list" role="none">
+            <button
+              v-for="option in PERMISSION_OPTIONS"
+              :key="option.value"
+              type="button"
+              class="perm-opt"
+              :class="{ 'is-danger': option.tone === 'danger', 'is-selected': option.value === modelValue }"
+              role="menuitemradio"
+              :aria-checked="option.value === modelValue"
+              @click="choose(option.value)"
+            >
+              <span class="perm-opt__icon" aria-hidden="true">
+                <svg
+                  width="19"
+                  height="19"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path v-for="(d, i) in ICON_PATHS[option.icon]" :key="i" :d="d" />
+                </svg>
+              </span>
+              <span class="perm-opt__body">
+                <span class="perm-opt__title">{{ option.label }}</span>
+                <span class="perm-opt__desc">{{ option.description }}</span>
+              </span>
               <svg
-                width="19"
-                height="19"
+                v-if="option.value === modelValue"
+                class="perm-opt__check"
+                width="16"
+                height="16"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.7"
+                stroke-width="2.2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
+                aria-hidden="true"
               >
-                <path v-for="(d, i) in ICON_PATHS[option.icon]" :key="i" :d="d" />
+                <path d="m5 12 4.5 4.5L19 7" />
               </svg>
-            </span>
-            <span class="perm-opt__body">
-              <span class="perm-opt__title">{{ option.label }}</span>
-              <span class="perm-opt__desc">{{ option.description }}</span>
-            </span>
-            <svg
-              v-if="option.value === modelValue"
-              class="perm-opt__check"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m5 12 4.5 4.5L19 7" />
-            </svg>
-          </button>
+            </button>
+          </div>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
