@@ -3,6 +3,8 @@
 > 制定日期：2026-12-22
 > 定位：Windows 优先路线图 P4 的**发布前检查清单**（不执行实际发版、不强制签发证书）。逐项映射仓库现状、证据与待办；全部勾选后方可对外发布。
 > 关联：`docs/p1c-workflow-acceptance.md`（完整工作流验收表）、`docs/desktop-signing-updater.md`（签名与自动更新配置）。
+> **口径声明（以此为准）**：本清单优先于 P1-C 表格的旧措辞——真实模型完整任务（P1-C 场景 1）与 Windows 安装包、主题/窄窗、服务恢复、分发验收**不阻塞代码合入，但阻塞对外分发**。实机验收记录必须包含候选版本、任务 ID、截图与预期/实测差异（见 `p1c-workflow-acceptance.md` 第四节模板）；单测数量不作为实机证据。
+> **自动更新策略（首发）**：首发**不启用自动更新**（`bundle.createUpdaterArtifacts=false`，未注入更新公钥/更新源，`api/updater.ts` 的 `check()` 为静默 no-op）；手动升级方式：下载新版安装包后运行覆盖安装，本地数据保留。如后续启用自动更新，必须先按 `docs/desktop-signing-updater.md` 配置真实证书/私钥/HTTPS 更新源，并完成一次真实更新验收后才可随包发布。
 
 ## 一、产品与体验门槛
 
@@ -10,7 +12,7 @@
 |---|---|---|---|---|
 | 1 | Windows 安装包可用于全新机器安装与卸载 | 桌面壳（Tauri 2）、NSIS 打包配置、发布脚本与 CI workflow 已在仓库；`cargo check` 通过；不含真实证书/私钥/更新源 | `desktop/`、`scripts/desktop-release.ps1`、`.github/workflows/desktop-release.yml`、`scripts/pack-portable.ps1` | 待发布前实机验收（**阻塞发布**） |
 | 2 | 首次配置（5 步引导） | `/welcome` 引导：环境就绪 → 模型配置 + 真实连接测试 → 默认工作区 → 默认权限 → 只读示例任务；可跳过；未完成引导首次登录自动进入 | `frontend/src/views/Welcome.vue`、`utils/onboarding.ts`、`router/index.ts`、`p2a-onboarding.spec.ts`（7） | 已完成（自动化通过） |
-| 3 | 模型诊断可行动且不泄露密钥/拓扑 | `POST /api/v1/models/{model_id}/test` 返回 `ok / not_configured / invalid_key / model_not_found / rate_limited / upstream_error / unreachable / http_error` + 用户可读 message + latency_ms；不返回 API Key、Authorization、完整响应体、内部拓扑 | `ModelConnectionService.java`、`ModelTestResult.java`、`ModelController.java`、`ModelConnectionServiceTest`（9）、`contracts/openapi/java-api.yaml` | 已完成（Java 单测与契约检查通过；需重启后端加载新端点后做一次真实模型连通性抽检） |
+| 3 | 模型诊断可行动且不泄露密钥/拓扑 | `POST /api/v1/models/{model_id}/test` 返回 `ok / not_configured / invalid_key / model_not_found / rate_limited / upstream_error / unreachable / http_error` + 用户可读 message + latency_ms；不返回 API Key、Authorization、完整响应体、内部拓扑 | `ModelConnectionService.java`、`ModelTestResult.java`、`ModelController.java`、`ModelConnectionServiceTest`（11，含提供商默认 Base URL 回落与优先级）、`contracts/openapi/java-api.yaml` | 已完成（Java 单测与契约检查通过；需重启后端加载新端点后做一次真实模型连通性抽检） |
 | 4 | 服务启动与恢复 | Docker Compose 提供 MySQL(3307)/Redis(6380)；Java 8082、Python 8000、前端 5175/生产静态资源；`/health` 最小化不暴露内部细节；崩溃上报本地包 + 可选远端 | `scripts/stack.ps1`、`scripts/dev.ps1`、`scripts/verify-runtime.ps1`、`scripts/setup-new-machine.ps1`、`Docker/`、各服务 `/health` | 开发机已验证运行；全新机器恢复流程待实机演练 |
 | 5 | 默认工作区 | 不选工作区时由后端在默认根下创建；桌面端原生文件夹选择器；浏览器目录树；工作区随会话锁定 | `ComposerBar.vue`、`api/workspace.ts`、`api/folderPicker.ts`、`workspace-native-picker.spec.ts` | 已完成（自动化通过） |
 | 6 | 权限语义 | 当前任务权限运行中只读；新任务草稿默认 `workspace_write`；完全访问每次新任务二次确认且永不随队列/历史继承；评审图格式权限菜单 | `utils/permission.ts`、`PermissionMenu.vue`、`Dashboard.vue`、`SessionMessageServiceImpl.java`、`permission-semantics.spec.ts`、`SessionMessageServiceImplTest` | 已完成（自动化通过） |
@@ -26,11 +28,13 @@
 ## 二、发布前必须实机验收（阻塞项）
 
 - [ ] **Windows 安装包**：在干净 Windows 机器上完成 NSIS 安装 → 首次启动 → 登录/设备码 → 5 步引导 → 卸载；确认无缺失运行库/残留进程。
-- [ ] **真实模型完整任务**：用真实模型账号按 `docs/p1c-workflow-acceptance.md` 场景 1 跑通 1 次（新建 → 工作区 → 计划/确认 → 工具/权限 → 产出/改文件 → 构建 → 完成摘要 → 差异 → 打开产出），并补填验收表证据。
+- [ ] **真实模型完整任务**：在**专用验收工作区**（不用主仓库）用真实模型跑通 1 次：先给计划经确认 → 生成报告 → 修改样例文件 → 执行检查；完成后只看结果卡判断改了什么/检查是否真跑/能否收下，再点开差异与产出对照磁盘内容；记录任务 ID 与截图。
+- [ ] **权限回归**：上一项任务使用完全访问后，下一项新任务与队列派生任务均不继承 `danger_full_access`；核对任务实际 `permission_mode`，不只看菜单标签。
 - [ ] **模型连接测试抽检**：对已配置模型调用 `POST /api/v1/models/{id}/test`，分别验证成功与至少一种失败（如错误 Key）的 `reason_code/message/latency_ms` 展示。
-- [ ] **主题与窄窗**：实机切换深/浅主题；在 768px、1320px 附近检查空态、会话流、输入条、右栏抽屉与侧栏抽屉。
-- [ ] **服务恢复**：重启 Docker/Java/Python 后确认正在进行的页面可恢复真实状态（WS 重连 + 拉取详情），无伪造进度。
-- [ ] **更新链路**（如启用）：按 `docs/desktop-signing-updater.md` 配置真实证书/私钥/HTTPS 更新源，执行一次 `scripts/desktop-release.ps1` 并验证签名与 `latest.json`。
+- [ ] **主题与窄窗**：同一候选版本实机切换深/浅主题，各看新任务与完成态；在 768px、1320px 断点两侧检查输入区、权限菜单与 diff 抽屉；重点确认 Teleport 后权限菜单位置、Esc 关闭与焦点返回触发按钮。
+- [ ] **服务恢复（隔离测试环境）**：做一次 WS 断线恢复与一次受控服务重启；任务不一定继续，但界面必须如实显示继续/失败/需用户重试，无伪造进度。
+- [ ] **干净 Windows 分发验收**：最好由未看过开发文档的人仅凭安装包 + 最短使用说明独立完成安装、配置模型、选择工作区、跑第一个只读任务、查看结果并卸载；记录卡点与是否需口头指导。
+- [ ] **更新策略**：首发不启用自动更新（已关闭，手动升级方式见口径声明）；如未来启用，按 `docs/desktop-signing-updater.md` 配置真实证书/私钥/HTTPS 更新源，执行 `scripts/desktop-release.ps1` 并完成真实更新验收。
 - [ ] **发布素材**：补充安装包截图/关键流程截图或演示视频、更新日志与已知问题说明（仓库当前只有内部文档，无对外发布页素材）。
 
 ## 三、发布前门禁命令（每次发版前重跑）
