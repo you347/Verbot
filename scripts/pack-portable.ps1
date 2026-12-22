@@ -71,9 +71,41 @@ function Copy-Tree($Source, $Destination, [string[]]$ExtraArgs = @()) {
 }
 
 function Resolve-Python {
-    # 必须用 staging 自带解释器编译：.pyc 的字节码版本与运行期 Python 必须一致。
-    if (Test-Path $RuntimePy) { return $RuntimePy }
-    throw "staging 缺少 runtime\python\python.exe，无法按运行期版本编译 .pyc"
+    # 优先用 staging 自带解释器编译（.pyc 字节码版本须与运行期一致）。
+    # 若该路径在当前环境无法执行（例如受限目录/终端策略），回退到同 3.14 系统 Python，
+    # 并校验主次版本与 runtime\python\python3XX.dll 一致，避免跨版本字节码。
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (Test-Path $RuntimePy) { $candidates.Add($RuntimePy) }
+    $pyRoot = Join-Path $env:LOCALAPPDATA 'Programs\Python'
+    if (Test-Path $pyRoot) {
+        Get-ChildItem $pyRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $exe = Join-Path $_.FullName 'python.exe'
+            if (Test-Path $exe) { $candidates.Add($exe) }
+        }
+    }
+    $cmdPy = Get-Command 'python.exe' -ErrorAction SilentlyContinue
+    if ($cmdPy -and $cmdPy.Source -and (Test-Path $cmdPy.Source)) { $candidates.Add($cmdPy.Source) }
+
+    $want = $null
+    $runtimeDll = Get-ChildItem (Join-Path $Stage 'runtime\python') -Filter 'python3*.dll' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^python(\d)(\d+)\.dll$' } | Select-Object -First 1
+    if ($runtimeDll -and $runtimeDll.Name -match '^python(\d)(\d+)\.dll$') { $want = "$($Matches[1]).$($Matches[2])" }
+
+    foreach ($cand in ($candidates | Select-Object -Unique)) {
+        try {
+            $verRaw = & $cand -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
+            $verExit = $LASTEXITCODE
+            if ($verExit -eq 0 -and $verRaw) {
+                $ver = (($verRaw | Select-Object -First 1) -as [string]).Trim()
+                if ($want -and $ver -ne $want) { continue }
+                if ($cand -ne $RuntimePy) {
+                    Write-Host "  [提示] staging Python 在当前路径无法执行，改用同版本系统 Python $cand（$ver）" -ForegroundColor Yellow
+                }
+                return $cand
+            }
+        } catch { }
+    }
+    throw "staging 缺少可执行的 runtime\python\python.exe，且未找到同版本系统 Python（需 $want）"
 }
 
 Write-Host "仓库：$Root"
@@ -120,7 +152,7 @@ Write-Head '同步 Python 应用'
 if (-not (Test-Path (Join-Path $Root 'ai-python\app'))) { throw '仓库 ai-python\app 不存在' }
 Copy-Tree (Join-Path $Root 'ai-python\app') $StageApp @('/XD', '__pycache__')
 Get-ChildItem $StageApp -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force
+    ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
 $fileCount = (Get-ChildItem $StageApp -Recurse -File).Count
 Write-Host "  [已同步] ai-python\app  文件数=$fileCount"
 
@@ -133,7 +165,7 @@ if (-not $SkipPythonCompile) {
     $pyFiles = @(Get-ChildItem $StageApp -Recurse -File -Filter '*.py')
     foreach ($f in $pyFiles) { Remove-Item $f.FullName -Force }
     Get-ChildItem $StageApp -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
-        Remove-Item -Recurse -Force
+        ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
     $pycCount = (Get-ChildItem $StageApp -Recurse -File -Filter '*.pyc').Count
     Write-Host "  [已编译] .pyc=$pycCount，已删除 .py=$($pyFiles.Count)"
 } else {
