@@ -620,7 +620,8 @@ const steps = computed<WorkbenchStep[]>(() =>
     status: String(s.status),
     duration_ms: s.duration_ms,
     input_params: s.input_params ?? null,
-    output_result: s.output_result ?? null
+    output_result: s.output_result ?? null,
+    verification: s.verification ?? null
   }))
 )
 
@@ -992,6 +993,29 @@ function on_message_open_terminal(payload: {
 }): void {
   ensure_workspace_visible()
   run_workspace_command((commands) => commands.open_terminal_result(payload))
+}
+
+/* ---------------- P1-A 完成摘要动作 ---------------- */
+
+/** 查看文件：打开右侧文件标签（桌面内嵌 / 窄屏抽屉） */
+function on_summary_open_files(): void {
+  ensure_workspace_visible()
+  run_workspace_command((commands) => commands.open_files_tab())
+}
+
+/** 查看差异：打开右侧变更标签 */
+function on_summary_open_changes(): void {
+  ensure_workspace_visible()
+  run_workspace_command((commands) => commands.open_changes_tab())
+}
+
+/** 继续优化：把后续指令预填到输入框并聚焦，不自动发送 */
+function on_summary_continue_optimize(): void {
+  if (!composer_text.value.trim()) composer_text.value = '基于本次任务的结果继续优化：'
+  void nextTick(() => {
+    const el = document.querySelector<HTMLTextAreaElement>('.composer__box textarea')
+    el?.focus()
+  })
 }
 
 /** 重置会话：清空当前会话本地存储并回到空态初始界面 */
@@ -2451,6 +2475,8 @@ watch(
           :messages="messages"
           :tasks="session_tasks"
           :steps="steps"
+          :outputs="outputs"
+          :outputs_error="outputs_error"
           :live_step_order="live.order"
           :live_progress="live.progress"
           :loading="task_detail_loading"
@@ -2465,6 +2491,10 @@ watch(
           @open-file="on_message_open_file"
           @open-diff="on_message_open_diff"
           @open-terminal="on_message_open_terminal"
+          @open-output="open_preview"
+          @open-files="on_summary_open_files"
+          @open-changes="on_summary_open_changes"
+          @continue-optimize="on_summary_continue_optimize"
           @stop="handle_stop"
           @retry="handle_retry"
           @pause="handle_pause"

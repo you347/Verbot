@@ -6,7 +6,7 @@
  * 说明：字段一律 snake_case，与后端统一响应体保持一致；本文件仅声明类型，不含任何造数。
  */
 import type { StepTag } from './thinkingChain.types'
-import type { TaskPlanStep } from '@/api/task'
+import type { TaskPlanStep, TaskStepVerification } from '@/api/task'
 
 /** Agent 绑定的 Skill 引用（java-api.yaml AgentSkillRef） */
 export interface WorkbenchSkillRef {
@@ -121,6 +121,8 @@ export interface WorkbenchStep {
    * 一个字段承担两种语义，按 status 决定标签写「结果」还是「错误」。
    */
   output_result?: string | null
+  /** 写后校验（R-11；TaskStep.verification 透传；事件未加载时的真实兜底） */
+  verification?: TaskStepVerification | null
 }
 
 /** 右栏「任务追踪」每行：Agent 名称 + 状态 + 当前任务 + 进度 */

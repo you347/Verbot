@@ -29,12 +29,19 @@ import MessageMetaHost from './MessageMetaHost.vue'
 import MessageContentHost from './MessageContentHost.vue'
 import type { ArtifactFile, DiffLine } from '@/react/chat/types'
 import type { TerminalOpenPayload } from '@/react/chat/MessageContent'
-import { load_task_change_artifacts } from '@/react/chat/changeMapping'
+import {
+  load_task_change_artifacts,
+  load_task_change_overview,
+  type TaskChangeOverview
+} from '@/react/chat/changeMapping'
 import ChatTurnRailHost from './ChatTurnRailHost.vue'
 import type { ChatTurnItem } from '@/react/zones/ChatTurnRail'
 import ExecutionTree from './ExecutionTree.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import { verification_index_from_events } from './verification'
+import { build_task_completion_summary } from './completionSummary'
+import TaskCompletionSummary from './TaskCompletionSummary.vue'
+import type { OutputItem } from '@/api/resource'
 import type {
   WorkbenchMessage,
   WorkbenchMessageMetadata,
@@ -68,6 +75,10 @@ const props = withDefaults(
     can_resume?: boolean
     stop_phase?: 'idle' | 'requested' | 'stopped' | 'failed'
     stop_error?: string
+    /** 当前任务的产出（GET /outputs 按 task_id 过滤；真实记录） */
+    outputs?: OutputItem[]
+    /** 产出列表加载失败原因（不把失败伪装成无产出） */
+    outputs_error?: string
   }>(),
   {
     header: null,
@@ -84,7 +95,9 @@ const props = withDefaults(
     can_pause: false,
     can_resume: false,
     stop_phase: 'idle',
-    stop_error: ''
+    stop_error: '',
+    outputs: () => [],
+    outputs_error: ''
   }
 )
 
@@ -102,6 +115,11 @@ const emit = defineEmits<{
   'open-diff': [path: string, language: string, lines: DiffLine[]]
   /** 终端块 → 右侧面板终端标签 */
   'open-terminal': [payload: TerminalOpenPayload]
+  /** P1-A 完成摘要：打开产出 / 文件 / 变更 / 继续优化 */
+  'open-output': [output: OutputItem]
+  'open-files': []
+  'open-changes': []
+  'continue-optimize': []
 }>()
 
 function on_open_file(path: string, line?: number): void {
@@ -170,9 +188,18 @@ function header_changes(): ArtifactFile[] | undefined {
  * 事件未加载/接口降级时 map 为空 → 工具卡整块不渲染（不影响既有时间线）。
  */
 const event_trace = useEventTraceStore()
-const verification_by_step = computed(() =>
-  verification_index_from_events(event_trace.state_of(props.header?.id ?? null).events)
-)
+const verification_by_step = computed(() => {
+  const index = verification_index_from_events(
+    event_trace.state_of(props.header?.id ?? null).events
+  )
+  // 事件未加载/降级时，用 TaskStep.verification（additive 详情字段）兜底；事件优先
+  for (const step of props.steps) {
+    if (!index.has(step.step_order) && step.verification) {
+      index.set(step.step_order, step.verification)
+    }
+  }
+  return index
+})
 
 /**
  * 落笔只给"真正新到的那一条"。
@@ -358,6 +385,84 @@ const conclusion_visible = computed(() => {
   if (!['done', 'completed'].includes(String(h.status))) return false
   return first_assistant_index.value < 0
 })
+
+/* ------------------------------ P1-A 完成摘要 ------------------------------ */
+
+/** 当前任务终态才展示摘要；进行中 / waiting_input 不展示 */
+const COMPLETION_TERMINAL = new Set(['done', 'completed', 'error', 'failed', 'cancelled', 'canceled'])
+const completion_task_id = computed<number | null>(() => {
+  const h = props.header
+  if (!h) return null
+  return COMPLETION_TERMINAL.has(String(h.status ?? '').toLowerCase()) ? h.id : null
+})
+
+const change_overview = ref<TaskChangeOverview | null>(null)
+const change_overview_loading = ref(false)
+const change_overview_error = ref('')
+let change_overview_seq = 0
+
+async function load_completion_changes(task_id: number): Promise<void> {
+  const seq = ++change_overview_seq
+  change_overview.value = null
+  change_overview_error.value = ''
+  change_overview_loading.value = true
+  try {
+    const data = await load_task_change_overview(task_id)
+    if (seq !== change_overview_seq) return
+    change_overview.value = data
+  } catch (error) {
+    if (seq !== change_overview_seq) return
+    change_overview_error.value = error instanceof Error ? error.message : '变更证据读取失败'
+  } finally {
+    if (seq === change_overview_seq) change_overview_loading.value = false
+  }
+}
+
+watch(
+  completion_task_id,
+  (task_id) => {
+    if (task_id == null) {
+      change_overview_seq += 1
+      change_overview.value = null
+      change_overview_error.value = ''
+      change_overview_loading.value = false
+      return
+    }
+    void load_completion_changes(task_id)
+  },
+  { immediate: true }
+)
+
+const current_task_card = computed(
+  () => props.tasks.find((t) => t.id === props.header?.id) ?? null
+)
+
+const completion_summary = computed(() => {
+  const task = props.header
+  if (!task) return null
+  return build_task_completion_summary({
+    task,
+    task_card: current_task_card.value,
+    steps: props.steps,
+    verification_by_step: verification_by_step.value,
+    outputs: props.outputs,
+    outputs_error: props.outputs_error,
+    changes: change_overview.value,
+    changes_loading: change_overview_loading.value,
+    changes_error: change_overview_error.value
+  })
+})
+
+/** 「查看执行过程」：滚回本任务执行树并短暂高亮（不造流程、不改数据） */
+function scroll_to_process(): void {
+  const root = stream_ref.value
+  if (!root) return
+  const target = root.querySelector<HTMLElement>('.process')
+  if (!target) return
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target.classList.add('se-anchor-flash')
+  window.setTimeout(() => target.classList.remove('se-anchor-flash'), 1300)
+}
 
 /**
  * 复制消息（真实剪贴板）。
@@ -698,8 +803,8 @@ defineExpose({ scroll_el: () => stream_ref.value })
           </p>
         </div>
 
-        <!-- L1 结论（TaskDetail.result_summary；没有 assistant 消息时作为 Agent 结论） -->
-        <div v-if="conclusion_visible" class="conclusion">
+        <!-- L1 结论（TaskDetail.result_summary；没有 assistant 消息时作为 Agent 结论；终态摘要接替展示） -->
+        <div v-if="conclusion_visible && !completion_summary" class="conclusion">
           <div class="conclusion__label">结论</div>
           <div class="rich">
             <MessageContentHost
@@ -719,6 +824,17 @@ defineExpose({ scroll_el: () => stream_ref.value })
           :error="task_error"
           :failed_step="failed_step"
           :result_summary="header?.result_summary"
+        />
+
+        <!-- P1-A 任务完成摘要：当前会话最后一个任务区域的终态结果卡（成功/失败/取消） -->
+        <TaskCompletionSummary
+          v-if="completion_summary"
+          :summary="completion_summary"
+          @open-output="emit('open-output', $event)"
+          @open-files="emit('open-files')"
+          @open-changes="emit('open-changes')"
+          @continue-optimize="emit('continue-optimize')"
+          @view-process="scroll_to_process"
         />
 
         <!-- Wave 2：当前任务的待确认计划（就地确认；无计划时整块不渲染，与内联审批相邻）
