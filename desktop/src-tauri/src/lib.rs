@@ -262,13 +262,15 @@ fn content_type(path: &str) -> &'static str {
 /// 内嵌静态服务的 CSP（与 frontend/Dockerfile 的 nginx 策略保持同一口径）。
 ///
 /// 说明：
-/// - `script-src 'self'`：禁止内联脚本与 `eval`，这是阻断「XSS → Tauri IPC」的关键；
+/// - `script-src 'self' 'wasm-unsafe-eval'`：禁止内联脚本与 JS `eval`（阻断「XSS → Tauri IPC」），
+///   但必须放行 WebAssembly 编译：Live2D Cubism Core 是 WASM，缺失该指令时桌宠/语音页会静默
+///   降级成静态 portrait.png（2026-12-22 实机问题）。`'wasm-unsafe-eval'` 仅允许 WASM，不放行 JS eval。
 ///   因此 index.html 的主题引导脚本已外置为 `/theme-boot.js`。
 /// - `connect-src` 必须包含 `ipc:` 与 `http://ipc.localhost`，否则 Tauri v2 的 IPC 会被拦。
 /// - `style-src` 放行 `'unsafe-inline'`：Vue / Element Plus 会注入行内样式。
 /// - `media-src` 放行 `data: blob:`：TTS 音频以 base64 data URL 播放。
 const EMBEDDED_WEB_CSP: &str = "default-src 'self'; \
-script-src 'self'; \
+script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; \
 img-src 'self' data: blob: http: https:; \
 font-src 'self' data:; \

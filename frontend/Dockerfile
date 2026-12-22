@@ -47,7 +47,7 @@ RUN rm -f /etc/nginx/conf.d/default.conf \
         'add_header X-Frame-Options "SAMEORIGIN" always;' \
         'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' \
         'add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;' \
-        'add_header Content-Security-Policy "default-src '"'"'self'"'"'; script-src '"'"'self'"'"'; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: blob: http: https:; font-src '"'"'self'"'"' data:; connect-src '"'"'self'"'"' http: https: ws: wss:; frame-src '"'"'self'"'"' blob: data: http: https:; object-src '"'"'none'"'"'; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"'" always;' \
+        'add_header Content-Security-Policy "default-src '"'"'self'"'"'; script-src '"'"'self'"'"' '"'"'wasm-unsafe-eval'"'"'; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: blob: http: https:; font-src '"'"'self'"'"' data:; connect-src '"'"'self'"'"' http: https: ws: wss:; frame-src '"'"'self'"'"' blob: data: http: https:; object-src '"'"'none'"'"'; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"'" always;' \
         > /etc/nginx/snippets/verbot-security-headers.conf \
     && printf '%s\n' \
         'server {' \
