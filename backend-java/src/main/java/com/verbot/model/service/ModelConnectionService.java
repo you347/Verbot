@@ -80,9 +80,7 @@ public class ModelConnectionService {
         if (apiKey == null || !Boolean.TRUE.equals(apiKey.getIsActive())) {
             return failed("not_configured", "模型绑定的 API Key 不可用，请重新配置", 0);
         }
-        String baseUrl = StringUtils.hasText(model.getBaseUrl())
-                ? model.getBaseUrl().trim()
-                : (apiKey.getBaseUrl() == null ? "" : apiKey.getBaseUrl().trim());
+        String baseUrl = resolveBaseUrl(model, apiKey);
         if (!StringUtils.hasText(baseUrl)) {
             return failed("not_configured", "未配置模型 API 地址", 0);
         }
@@ -144,6 +142,42 @@ public class ModelConnectionService {
         } catch (IOException | RuntimeException e) {
             return failed("unreachable", "API 地址不可达，请检查网络或 API 地址", elapsedMs(started));
         }
+    }
+
+    private static final String DASHSCOPE_DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+    private static final String DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
+
+    /**
+     * 有效 Base URL：模型自定义 → API Key 自定义 → 提供商默认。
+     *
+     * <p>与 Python 侧口径对齐：模型和 API Key 都未填 base_url 时，dashscope/bailian/qwen
+     * 回落 {@code DASHSCOPE_BASE_URL}（默认百炼 OpenAI 兼容端点）；deepseek 回落官方端点。
+     * 其余未知提供商仍视为未配置，不猜测地址。</p>
+     */
+    static String resolveBaseUrl(Model model, ApiKey apiKey) {
+        if (model != null && StringUtils.hasText(model.getBaseUrl())) {
+            return model.getBaseUrl().trim();
+        }
+        if (apiKey != null && StringUtils.hasText(apiKey.getBaseUrl())) {
+            return apiKey.getBaseUrl().trim();
+        }
+        String provider = model != null && StringUtils.hasText(model.getProvider())
+                ? model.getProvider()
+                : (apiKey != null ? apiKey.getProvider() : null);
+        return defaultBaseUrlForProvider(provider);
+    }
+
+    static String defaultBaseUrlForProvider(String provider) {
+        String normalized = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
+        if ("dashscope".equals(normalized) || "bailian".equals(normalized) || "qwen".equals(normalized)) {
+            String configured = System.getenv("DASHSCOPE_BASE_URL");
+            return StringUtils.hasText(configured) ? configured.trim() : DASHSCOPE_DEFAULT_BASE_URL;
+        }
+        if ("deepseek".equals(normalized)) {
+            String configured = System.getenv("DEEPSEEK_BASE_URL");
+            return StringUtils.hasText(configured) ? configured.trim() : DEEPSEEK_DEFAULT_BASE_URL;
+        }
+        return "";
     }
 
     static String resolveEndpoint(String baseUrl) {

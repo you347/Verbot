@@ -217,9 +217,18 @@ class ModelConnectionServiceTest {
     }
 
     @Test
-    @DisplayName("未配置 base_url / Key 停用 / Key 无法解密 → not_configured")
+    @DisplayName("未配置 base_url（且无提供商默认）/ Key 停用 / Key 无法解密 → not_configured")
     void test_notConfigured() {
-        ModelTestResult noUrl = run(service(null, null, true));
+        Model custom = model(null);
+        custom.setProvider("custom");
+        when(modelMapper.selectOne(any())).thenReturn(custom);
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey(null, true));
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(1))
+                .version(HttpClient.Version.HTTP_1_1)
+                .build();
+        ModelTestResult noUrl = run(
+                new ModelConnectionService(modelMapper, apiKeyMapper, AES, client, Duration.ofSeconds(2)));
         assertFalse(noUrl.getOk());
         assertEquals("not_configured", noUrl.getReasonCode());
         assertEquals(0L, noUrl.getLatencyMs());
@@ -264,5 +273,36 @@ class ModelConnectionServiceTest {
         assertEquals("https://api.example.com/v1/chat/completions", ModelConnectionService.resolveEndpoint(cases.get(1)));
         assertEquals("https://api.example.com/compatible-mode/v1/chat/completions", ModelConnectionService.resolveEndpoint(cases.get(2)));
         assertEquals("https://api.example.com/v1/chat/completions", ModelConnectionService.resolveEndpoint(cases.get(3)));
+    }
+
+    @Test
+    @DisplayName("Base URL 缺失时回落提供商默认端点（仅已知 OpenAI 兼容提供商）")
+    void test_providerDefaultBaseUrl() {
+        String dashscope = ModelConnectionService.defaultBaseUrlForProvider("dashscope");
+        assertTrue(dashscope.contains("dashscope.aliyuncs.com"));
+        assertTrue(dashscope.endsWith("/compatible-mode/v1"));
+        assertEquals(dashscope, ModelConnectionService.defaultBaseUrlForProvider("bailian"));
+        assertEquals(dashscope, ModelConnectionService.defaultBaseUrlForProvider("qwen"));
+        assertTrue(ModelConnectionService.defaultBaseUrlForProvider("deepseek").contains("api.deepseek.com"));
+        assertEquals("", ModelConnectionService.defaultBaseUrlForProvider("custom"));
+        assertEquals("", ModelConnectionService.defaultBaseUrlForProvider(null));
+    }
+
+    @Test
+    @DisplayName("Base URL 优先级：模型自定义 > API Key 自定义 > 提供商默认")
+    void test_resolveBaseUrlPrecedence() {
+        Model model = model("https://model.example.com/v1");
+        ApiKey key = apiKey("https://key.example.com/v1", true);
+        assertEquals("https://model.example.com/v1", ModelConnectionService.resolveBaseUrl(model, key));
+
+        model.setBaseUrl(null);
+        assertEquals("https://key.example.com/v1", ModelConnectionService.resolveBaseUrl(model, key));
+
+        key.setBaseUrl(null);
+        String fallback = ModelConnectionService.resolveBaseUrl(model, key);
+        assertTrue(fallback.contains("dashscope.aliyuncs.com"));
+
+        model.setProvider("custom");
+        assertEquals("", ModelConnectionService.resolveBaseUrl(model, key));
     }
 }
