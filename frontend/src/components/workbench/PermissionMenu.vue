@@ -115,14 +115,19 @@ function toggle(): void {
   }
 }
 
-function close(): void {
+function close(restore_focus = false): void {
   open.value = false
+  if (restore_focus) {
+    // 关闭后把键盘焦点还给触发按钮，避免 Teleport 浮层消失后焦点丢到 body
+    void nextTick(() => trigger_ref.value?.focus())
+  }
 }
 
 function choose(value: PermissionMode): void {
   if (props.locked) return
   open.value = false
   emit('select', value)
+  void nextTick(() => trigger_ref.value?.focus())
 }
 
 function close_on_document_click(event: MouseEvent): void {
@@ -182,7 +187,7 @@ const ICON_PATHS: Record<PermissionIcon, string[]> = {
     class="perm-menu"
     :class="{ 'is-open': open, 'is-locked': locked }"
     @click.stop
-    @keydown.esc="close"
+    @keydown.esc="close(true)"
   >
     <button
       ref="trigger_ref"
@@ -245,7 +250,7 @@ const ICON_PATHS: Record<PermissionIcon, string[]> = {
           :style="pop_style"
           role="menu"
           aria-label="权限模式"
-          @keydown.esc="close"
+          @keydown.esc="close(true)"
         >
           <div class="perm-pop__head">
             <span>如何批准 Agent 的操作？</span>
