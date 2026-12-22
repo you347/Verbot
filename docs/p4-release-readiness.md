@@ -8,7 +8,7 @@
 
 | # | 门槛 | 现状 | 证据 / 落点 | 状态 |
 |---|---|---|---|---|
-| 1 | Windows 安装包可用于全新机器安装与卸载 | 桌面壳（Tauri 2）、NSIS 打包配置、发布脚本与 CI workflow 已在仓库；不含真实证书/私钥/更新源 | `desktop/`、`scripts/desktop-release.ps1`、`.github/workflows/desktop-release.yml`、`scripts/pack-portable.ps1` | 待发布前实机验收（**阻塞发布**） |
+| 1 | Windows 安装包可用于全新机器安装与卸载 | 桌面壳（Tauri 2）、NSIS 打包配置、发布脚本与 CI workflow 已在仓库；`cargo check` 通过；不含真实证书/私钥/更新源 | `desktop/`、`scripts/desktop-release.ps1`、`.github/workflows/desktop-release.yml`、`scripts/pack-portable.ps1` | 待发布前实机验收（**阻塞发布**） |
 | 2 | 首次配置（5 步引导） | `/welcome` 引导：环境就绪 → 模型配置 + 真实连接测试 → 默认工作区 → 默认权限 → 只读示例任务；可跳过；未完成引导首次登录自动进入 | `frontend/src/views/Welcome.vue`、`utils/onboarding.ts`、`router/index.ts`、`p2a-onboarding.spec.ts`（7） | 已完成（自动化通过） |
 | 3 | 模型诊断可行动且不泄露密钥/拓扑 | `POST /api/v1/models/{model_id}/test` 返回 `ok / not_configured / invalid_key / model_not_found / rate_limited / upstream_error / unreachable / http_error` + 用户可读 message + latency_ms；不返回 API Key、Authorization、完整响应体、内部拓扑 | `ModelConnectionService.java`、`ModelTestResult.java`、`ModelController.java`、`ModelConnectionServiceTest`（9）、`contracts/openapi/java-api.yaml` | 已完成（Java 单测与契约检查通过；需重启后端加载新端点后做一次真实模型连通性抽检） |
 | 4 | 服务启动与恢复 | Docker Compose 提供 MySQL(3307)/Redis(6380)；Java 8082、Python 8000、前端 5175/生产静态资源；`/health` 最小化不暴露内部细节；崩溃上报本地包 + 可选远端 | `scripts/stack.ps1`、`scripts/dev.ps1`、`scripts/verify-runtime.ps1`、`scripts/setup-new-machine.ps1`、`Docker/`、各服务 `/health` | 开发机已验证运行；全新机器恢复流程待实机演练 |
@@ -19,9 +19,9 @@
 | 9 | 文件变更审查 | 删除→修改→新增→无法确认排序；区分已写入/已尝试但失败/无法确认；支持查看差异、打开文件、打开所在目录、查看来源工具调用；无差异/无来源禁用并说明 | `FileChangeReview.vue`、`fileChangeReview.ts`、`changeMapping.ts`、`p1b-file-review.spec.ts`（8） | 已完成（自动化通过） |
 | 10 | 失败指引 | 任务失败根因外露（`error_message`）；失败步骤不折叠；模型测试失败给出原因与下一步；Trace 降级提示不阻断执行 | `ConversationPanel.vue`、`TaskFailureNoticeHost.vue`、`Welcome.vue`、`task-failure-notice.spec.ts`、`wb5-event-trace.spec.ts` | 已完成（自动化通过） |
 | 11 | 个人待办收件箱（需要我） | 固定顺序：等待确认 → 等待补充 → 执行异常 → 等待验收（已完成 + 真实产出 + 本地未检查）→ 未读通知；点击验收行本地标记已检查；通知点击标已读并跳消息中心 | `views/NeedsMe.vue`、`AppSidebar.vue`、`needs-me.spec.ts` | 已完成（自动化通过） |
-| 12 | 组件与状态模型结构 | 空态抽为 `WorkbenchEmptyState.vue`；任务展示投影收拢为 `TaskPresentation`；摘要/变更/验证组件已独立 | `WorkbenchEmptyState.vue`、`taskPresentation.ts`、`ConversationPanel.vue`、`p3-workbench-structure.spec.ts`（10） | 已完成（自动化通过） |
+| 12 | 组件与状态模型结构 | 空态抽为 `WorkbenchEmptyState.vue`；任务展示投影收拢为 `TaskPresentation`；Composer 拆出 `ComposerMetaBar.vue`（工作区/Plan/权限）与 `ComposerFootBar.vue`（压缩入口/脚注），输入框与工具条保留在 `ComposerBar.vue`；摘要/变更/验证组件已独立 | `WorkbenchEmptyState.vue`、`taskPresentation.ts`、`ComposerMetaBar.vue`、`ComposerFootBar.vue`、`ConversationPanel.vue`、`p3-workbench-structure.spec.ts`（15） | 已完成（自动化通过） |
 
-> 说明：`ComposerBar.vue` 仍保持单文件（P3 第三批「Composer 拆分」未强拆）。原因：7 个静态接线测试直接读取 `ComposerBar.vue` 源码字符串（权限菜单、工作区原生选择器、上下文预算、模型切换、听写、＋菜单），拆分需同步迁移这些门禁，收益低于回归风险；已在 ADR D94 登记为有意保留项。
+> 说明：`ComposerBar.vue` 的输入框与工具条（＋/Agent/模型/听写/主键、上下文预算折叠区）仍保留在父级，因为这些区域的 7 个静态接线门禁（Enter 发送、Esc 顺序、听写状态、ContextBudgetSlider、原生工作区选择器等）直接读取父级源码；元信息行与底部次级区已拆分为独立展示组件，相关静态门禁同步迁移并加强。详见 ADR D94。
 
 ## 二、发布前必须实机验收（阻塞项）
 
@@ -57,6 +57,6 @@ py scripts/check_contracts.py
 
 ## 四、当前结论
 
-- **代码与自动化门禁**：全部通过（前端 1095 passed / 1 skipped；构建通过；Java 关键单测通过；契约 FAIL=0 WARN=16）。
+- **代码与自动化门禁**：全部通过（前端 1100 passed / 1 skipped；构建通过；Tauri `cargo check` 通过；Java 关键单测通过；契约 FAIL=0 WARN=16）。
 - **可发布前提**：完成第二节全部实机验收项，并在 `docs/p1c-workflow-acceptance.md` 补填证据。
 - **明确不在本轮范围**：实际发版、真实证书签发、真实更新源部署、对外发布页素材制作。

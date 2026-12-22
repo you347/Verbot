@@ -33,6 +33,10 @@ import {
 const ROOT = process.cwd()
 const DASHBOARD = readFileSync(resolve(ROOT, 'src/views/Dashboard.vue'), 'utf8')
 const COMPOSER = readFileSync(resolve(ROOT, 'src/components/workbench/ComposerBar.vue'), 'utf8')
+const COMPOSER_META = readFileSync(
+  resolve(ROOT, 'src/components/workbench/ComposerMetaBar.vue'),
+  'utf8'
+)
 const PERMISSION_MENU = readFileSync(
   resolve(ROOT, 'src/components/workbench/PermissionMenu.vue'),
   'utf8'
@@ -291,9 +295,19 @@ describe('P0 权限接线门禁', () => {
   })
 
   it('ComposerBar：使用评审图菜单、确认走 apply_permission_choice、脚注随权限变化', () => {
-    expect(COMPOSER).toContain("import PermissionMenu from '@/components/workbench/PermissionMenu.vue'")
-    expect(COMPOSER).toContain('<PermissionMenu')
+    // P3 拆分：菜单模板位于 ComposerMetaBar，权限确认逻辑与脚注仍归 ComposerBar
+    expect(COMPOSER).toContain(
+      "import ComposerMetaBar from '@/components/workbench/ComposerMetaBar.vue'"
+    )
+    expect(COMPOSER).toContain('<ComposerMetaBar')
+    expect(COMPOSER).toContain('@permission-pick="on_permission_pick"')
+    expect(COMPOSER_META).toContain(
+      "import PermissionMenu from '@/components/workbench/PermissionMenu.vue'"
+    )
+    expect(COMPOSER_META).toContain('<PermissionMenu')
+    expect(COMPOSER_META).toContain('@select="on_permission_select"')
     expect(COMPOSER).not.toContain('class="perm-pick"')
+    expect(COMPOSER_META).not.toContain('class="perm-pick"')
     expect(COMPOSER).toContain('apply_permission_choice(')
     expect(COMPOSER).toContain('permission_note')
     expect(COMPOSER).toContain('当前任务权限运行中不可修改')

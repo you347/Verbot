@@ -14,6 +14,8 @@ import WorkbenchEmptyState, {
   type WorkbenchEmptyRecentRow,
   type WorkbenchEmptyStarterPill
 } from '@/components/workbench/WorkbenchEmptyState.vue'
+import ComposerMetaBar from '@/components/workbench/ComposerMetaBar.vue'
+import ComposerFootBar from '@/components/workbench/ComposerFootBar.vue'
 import { build_task_presentation } from '@/components/workbench/taskPresentation'
 import type { WorkbenchTaskHeader, WorkbenchStep } from '@/components/workbench/types'
 import type { OutputItem } from '@/api/resource'
@@ -26,6 +28,15 @@ const EMPTY_STATE = readFileSync(
 const DASHBOARD = readFileSync(resolve(ROOT, 'src/views/Dashboard.vue'), 'utf8')
 const CONVERSATION = readFileSync(
   resolve(ROOT, 'src/components/workbench/ConversationPanel.vue'),
+  'utf8'
+)
+const COMPOSER = readFileSync(resolve(ROOT, 'src/components/workbench/ComposerBar.vue'), 'utf8')
+const COMPOSER_META = readFileSync(
+  resolve(ROOT, 'src/components/workbench/ComposerMetaBar.vue'),
+  'utf8'
+)
+const COMPOSER_FOOT = readFileSync(
+  resolve(ROOT, 'src/components/workbench/ComposerFootBar.vue'),
   'utf8'
 )
 
@@ -242,6 +253,136 @@ describe('P3 TaskPresentation 展示模型', () => {
   })
 })
 
+/* ------------------------------ Composer 拆分 ------------------------------ */
+
+describe('P3 Composer 元信息行与底部次级区', () => {
+  it('ComposerMetaBar：工作区/Plan/权限只读展示，动作全部上抛', async () => {
+    const on_pick = vi.fn()
+    const on_edit = vi.fn()
+    const on_permission = vi.fn()
+    let mode_probe: 'plan' | 'goal' | null = null
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      render: () =>
+        h(ComposerMetaBar, {
+          workspace_path: '/workspaces/demo',
+          workspace_chip_text: 'demo',
+          locked_workspace: false,
+          ws_editing: false,
+          ws_draft: '',
+          mode: 'plan',
+          permission_menu_value: 'workspace_write',
+          permission_locked: false,
+          permission_unknown: false,
+          onPickWorkspace: on_pick,
+          onStartEditWs: on_edit,
+          onPermissionPick: on_permission,
+          'onUpdate:mode': (value: 'plan' | 'goal') => {
+            mode_probe = value
+          }
+        })
+    })
+    app.mount(host)
+    mounted.push({ app, host })
+    await nextTick()
+
+    const chip = host.querySelector<HTMLButtonElement>('.ws-chip')
+    expect(chip?.textContent).toContain('demo')
+    chip?.click()
+    expect(on_pick).toHaveBeenCalledTimes(1)
+
+    const edit = host.querySelector<HTMLButtonElement>('.ws-chip__edit')
+    edit?.click()
+    expect(on_edit).toHaveBeenCalledTimes(1)
+
+    const plan_chip = host.querySelector<HTMLButtonElement>('.plan-chip')
+    expect(plan_chip?.textContent).toContain('Plan 只读')
+    plan_chip?.click()
+    await nextTick()
+    expect(mode_probe).toBe('goal')
+  })
+
+  it('ComposerMetaBar：锁定工作区时隐藏编辑入口且 chip 禁用；默认工作区显示常量文案', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const esc_probe = vi.fn()
+    const app = createApp({
+      render: () =>
+        h(ComposerMetaBar, {
+          workspace_path: '',
+          workspace_chip_text: '默认工作区（首次发送时创建）',
+          locked_workspace: true,
+          ws_editing: false,
+          ws_draft: '',
+          mode: 'goal',
+          permission_menu_value: 'read_only',
+          permission_locked: true,
+          permission_unknown: false,
+          onWsKeydown: esc_probe
+        })
+    })
+    app.mount(host)
+    mounted.push({ app, host })
+    await nextTick()
+
+    const chip = host.querySelector<HTMLButtonElement>('.ws-chip')
+    expect(chip?.disabled).toBe(true)
+    expect(chip?.textContent).toContain('默认工作区（首次发送时创建）')
+    expect(host.querySelector('.ws-chip__edit')).toBeNull()
+    expect(host.querySelector('.plan-chip')).toBeNull()
+  })
+
+  it('ComposerFootBar：压缩入口按会话/忙闲展示并上抛，脚注合并快捷键与权限提示', async () => {
+    const on_compact = vi.fn()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      render: () =>
+        h(ComposerFootBar, {
+          session_id: 's-1',
+          compact_busy: false,
+          compact_disabled: false,
+          compact_hint: '',
+          foot_lead: 'Enter 发送 · Shift+Enter 换行',
+          permission_note: '高风险操作会逐步确认',
+          onCompactContext: on_compact
+        })
+    })
+    app.mount(host)
+    mounted.push({ app, host })
+    await nextTick()
+
+    const btn = host.querySelector<HTMLButtonElement>('.composer__compact-btn')
+    expect(btn?.textContent).toContain('压缩上下文')
+    btn?.click()
+    expect(on_compact).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.composer__foot')?.textContent).toContain('Enter 发送')
+    expect(host.querySelector('.composer__foot')?.textContent).toContain('高风险操作会逐步确认')
+  })
+
+  it('ComposerFootBar：无会话时不渲染压缩入口；压缩中禁用并显示状态', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      render: () =>
+        h(ComposerFootBar, {
+          session_id: null,
+          compact_busy: false,
+          compact_disabled: false,
+          compact_hint: '',
+          foot_lead: '',
+          permission_note: '高风险操作会逐步确认'
+        })
+    })
+    app.mount(host)
+    mounted.push({ app, host })
+    await nextTick()
+    expect(host.querySelector('.composer__compact')).toBeNull()
+    expect(host.querySelector('.composer__foot')?.textContent).toContain('高风险操作会逐步确认')
+  })
+})
+
 /* ------------------------------ 接线门禁 ------------------------------ */
 
 describe('P3 工作台结构接线', () => {
@@ -270,5 +411,26 @@ describe('P3 工作台结构接线', () => {
     expect(CONVERSATION).toContain('build_task_presentation({')
     expect(CONVERSATION).toContain('presentation.value?.activity.error_text')
     expect(CONVERSATION).toContain('presentation.value?.completion')
+  })
+
+  it('ComposerBar 拆出元信息行与底部次级区，逻辑仍由父级单一持有', () => {
+    expect(COMPOSER).toContain(
+      "import ComposerMetaBar from '@/components/workbench/ComposerMetaBar.vue'"
+    )
+    expect(COMPOSER).toContain(
+      "import ComposerFootBar from '@/components/workbench/ComposerFootBar.vue'"
+    )
+    expect(COMPOSER).toContain('<ComposerMetaBar')
+    expect(COMPOSER).toContain('<ComposerFootBar')
+    expect(COMPOSER).toContain('@compact-context="emit(\'compact-context\')"')
+    // 模板/样式已迁出，不再在父级重复定义
+    expect(COMPOSER).not.toContain('<PermissionMenu')
+    expect(COMPOSER).not.toContain('class="ws-chip"')
+    expect(COMPOSER).not.toContain('class="plan-chip"')
+    expect(COMPOSER).not.toContain('class="composer__compact"')
+    expect(COMPOSER).not.toContain('class="composer__foot"')
+    expect(COMPOSER_META).toContain('<PermissionMenu')
+    expect(COMPOSER_META).toContain('DEFAULT_WORKSPACE_LABEL')
+    expect(COMPOSER_FOOT).toContain('压缩上下文')
   })
 })

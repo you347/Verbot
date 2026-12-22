@@ -39,6 +39,8 @@ declare module 'vue' {
     CompletionNextActions: typeof import('./components/workbench/CompletionNextActions.vue')['default']
     CompletionVerificationList: typeof import('./components/workbench/CompletionVerificationList.vue')['default']
     ComposerBar: typeof import('./components/workbench/ComposerBar.vue')['default']
+    ComposerFootBar: typeof import('./components/workbench/ComposerFootBar.vue')['default']
+    ComposerMetaBar: typeof import('./components/workbench/ComposerMetaBar.vue')['default']
     ComposerPlusMenu: typeof import('./components/workbench/ComposerPlusMenu.vue')['default']
     ContextBudgetSlider: typeof import('./components/workbench/ContextBudgetSlider.vue')['default']
     ContextPie: typeof import('./components/workbench/ContextPie.vue')['default']

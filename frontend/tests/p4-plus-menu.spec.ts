@@ -278,7 +278,12 @@ describe('输入条快捷键与接线（源码门禁）', () => {
     expect(COMPOSER_SRC).not.toContain('mode-switch')
     expect(COMPOSER_SRC).toContain("if (command === 'plan' || command === 'goal')")
     expect(COMPOSER_SRC).toContain("label: '/plan'")
-    expect(COMPOSER_SRC).toContain('Plan 只读')
+    // P3 拆分：Plan 只读 chip 移至 ComposerMetaBar，仍由 ComposerBar 的 mode 双向绑定驱动
+    expect(
+      readFileSync(resolve(SRC, 'components/workbench/ComposerMetaBar.vue'), 'utf8')
+    ).toContain('Plan 只读')
+    expect(COMPOSER_SRC).toContain('ComposerMetaBar')
+    expect(COMPOSER_SRC).toContain('v-model:mode="mode"')
     expect(DASH_SRC).toContain("const composer_mode = ref<'plan' | 'goal'>('goal')")
   })
 

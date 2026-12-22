@@ -41,7 +41,8 @@ import MetalSendButton from '@/components/effects/MetalSendButton.vue'
 import ContextBudgetSlider from '@/components/workbench/ContextBudgetSlider.vue'
 import ModelArcPickerHost from '@/components/workbench/ModelArcPickerHost.vue'
 import ArcSelect from '@/components/workbench/ArcSelect.vue'
-import PermissionMenu from '@/components/workbench/PermissionMenu.vue'
+import ComposerMetaBar from '@/components/workbench/ComposerMetaBar.vue'
+import ComposerFootBar from '@/components/workbench/ComposerFootBar.vue'
 import ThinkingLevelSliderHost from '@/components/workbench/ThinkingLevelSliderHost.vue'
 import { apply_permission_choice } from '@/utils/permission'
 
@@ -184,8 +185,7 @@ const attachments = defineModel<Attachment[]>('attachments', { default: () => []
 const file_input = ref<HTMLInputElement | null>(null)
 /** 附件上传中（上传为异步，按钮据此禁用并提示） */
 const uploading = ref(false)
-/** 工作区内联编辑态 */
-const ws_input = ref<HTMLInputElement | null>(null)
+/** 工作区内联编辑态（输入框与聚焦在 ComposerMetaBar 内） */
 const ws_editing = ref(false)
 const ws_draft = ref('')
 
@@ -458,14 +458,11 @@ async function resolve_workspace_path(raw: string): Promise<string | null> {
   }
 }
 
-/** 进入手动编辑：填入当前值并聚焦选中，便于补全绝对路径 */
-async function start_edit_ws(): Promise<void> {
+/** 进入手动编辑：填入当前值（子组件在编辑态出现后聚焦并全选，便于补全绝对路径） */
+function start_edit_ws(): void {
   if (props.locked_workspace) return
   ws_draft.value = workspace_path.value
   ws_editing.value = true
-  await nextTick()
-  ws_input.value?.focus()
-  ws_input.value?.select()
 }
 
 /** 提交手动编辑（经后端解析：容器路径透传，宿主路径映射后越界即拒绝） */
@@ -1495,94 +1492,22 @@ onMounted(() => {
     </div>
 
     <!-- 输入框下方常驻：工作区（左）· Plan 只读 / 权限（右） -->
-    <div class="composer__meta">
-      <div class="composer__ws">
-        <template v-if="ws_editing">
-          <input
-            ref="ws_input"
-            v-model="ws_draft"
-            class="ws-chip__input"
-            type="text"
-            placeholder="输入工作区绝对路径…"
-            aria-label="工作区路径"
-            spellcheck="false"
-            @keydown="on_ws_keydown"
-            @blur="commit_ws"
-          />
-        </template>
-        <template v-else>
-          <button
-            type="button"
-            class="ws-chip"
-            :class="{ 'is-default': !workspace_path, 'is-locked': locked_workspace }"
-            :disabled="locked_workspace"
-            :title="locked_workspace ? '工作区已随会话锁定' : workspace_path || DEFAULT_WORKSPACE_LABEL"
-            @click="pick_workspace"
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-            </svg>
-            <span class="ws-chip__label">{{ workspace_chip_text }}</span>
-          </button>
-          <button
-            v-if="!locked_workspace && workspace_path"
-            type="button"
-            class="ws-chip__edit"
-            title="手动输入工作区路径"
-            aria-label="手动输入工作区路径"
-            @click="start_edit_ws"
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4 20h4L19 9l-4-4L4 16v4z" />
-              <path d="m13.5 6.5 4 4" />
-            </svg>
-          </button>
-        </template>
-      </div>
-
-      <div class="composer__meta-right">
-        <!-- 任务默认直接执行（goal）；选中 Plan 时提示只读，并可一键切回 -->
-        <button
-          v-if="mode === 'plan'"
-          type="button"
-          class="plan-chip"
-          title="Plan 模式：只读调研 + 计划 + 提问，不执行写操作；点击切回直接执行"
-          @click="mode = 'goal'"
-        >
-          <span class="plan-chip__dot" aria-hidden="true" />
-          Plan 只读
-          <span class="plan-chip__x" aria-hidden="true">×</span>
-        </button>
-
-        <!-- 权限模式：评审图格式菜单；运行中只读展示当前任务实际权限 -->
-        <PermissionMenu
-          :model-value="permission_menu_value"
-          :locked="permission_locked"
-          :unknown="permission_unknown"
-          @select="on_permission_pick"
-        />
-      </div>
-    </div>
+    <ComposerMetaBar
+      v-model:ws_draft="ws_draft"
+      v-model:mode="mode"
+      :workspace_path="workspace_path"
+      :workspace_chip_text="workspace_chip_text"
+      :locked_workspace="locked_workspace"
+      :ws_editing="ws_editing"
+      :permission_menu_value="permission_menu_value"
+      :permission_locked="permission_locked"
+      :permission_unknown="permission_unknown"
+      @pick-workspace="pick_workspace"
+      @start-edit-ws="start_edit_ws"
+      @commit-ws="commit_ws"
+      @ws-keydown="on_ws_keydown"
+      @permission-pick="on_permission_pick"
+    />
 
     <!-- 上下文预算：低频设置，默认折叠，按需展开（Agent 级，下一轮任务生效） -->
     <details class="composer__adv">
@@ -1596,24 +1521,16 @@ onMounted(() => {
       />
     </details>
 
-    <!-- 会话上下文压缩（手动）：任务运行中由自动压缩接管，按钮禁用 -->
-    <div v-if="session_id" class="composer__compact">
-      <button
-        type="button"
-        class="composer__compact-btn"
-        :disabled="compact_disabled || compact_busy"
-        :title="compact_hint || '把更早的对话压成结构化摘要，后续轮次上下文更小'"
-        @click="emit('compact-context')"
-      >
-        {{ compact_busy ? '压缩中…' : '压缩上下文' }}
-      </button>
-      <span v-if="compact_hint" class="composer__compact-hint">{{ compact_hint }}</span>
-    </div>
-
-    <!-- 脚注：真实提示（不是装饰文案）；空态补快捷键，会话态只留当前语义 -->
-    <p class="composer__foot">
-      {{ foot_lead }}<span v-if="foot_lead" class="composer__foot-note"> · </span><span class="composer__foot-note">{{ permission_note }}</span>
-    </p>
+    <!-- 会话压缩（手动）+ 脚注：真实状态驱动，拆为独立展示组件 -->
+    <ComposerFootBar
+      :session_id="session_id"
+      :compact_busy="compact_busy"
+      :compact_disabled="compact_disabled"
+      :compact_hint="compact_hint"
+      :foot_lead="foot_lead"
+      :permission_note="permission_note"
+      @compact-context="emit('compact-context')"
+    />
 
     <input
       ref="file_input"
@@ -2336,36 +2253,6 @@ onMounted(() => {
 }
 
 /* Agent / 权限选择：外观与交互统一由 ArcSelect（弧形选择器）承担 */
-/* Plan 模式提示：只读调研 + 计划 + 提问；点击切回默认执行 */
-.plan-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-pill, 999px);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.plan-chip:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-.plan-chip__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--st-waiting);
-}
-.plan-chip__x {
-  color: var(--text-4);
-}
 /* 圆形主键 32px：实底 --accent（hover 提亮 + ring，active 收一下，反馈明确） */
 .primary-btn {
   display: inline-flex;
@@ -2437,20 +2324,6 @@ onMounted(() => {
   50% {
     opacity: 0.55;
   }
-}
-
-/* 脚注：12px --text-3 */
-.composer__foot {
-  margin: 4px 0 0;
-  padding: 0 6px;
-  font-size: 12px;
-  line-height: 1.2;
-  color: var(--text-3, #9b9b9b);
-  text-align: center;
-}
-.composer__foot-note {
-  color: var(--text-3, #9b9b9b);
-  opacity: 0.85;
 }
 
 .composer__hidden {
@@ -2671,43 +2544,6 @@ onMounted(() => {
   }
 }
 
-/* 会话上下文压缩：与上下文滑杆同一条信息带，弱化为次级操作 */
-.composer__compact {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2, 8px);
-  margin-top: var(--sp-1, 4px);
-  padding: 0 2px;
-}
-
-.composer__compact-btn {
-  height: 24px;
-  padding: 0 10px;
-  border: 0.5px solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: var(--radius-full, 999px);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-xs, 12px);
-  line-height: 1;
-  cursor: pointer;
-  transition: color 160ms var(--ease-out), background 160ms var(--ease-out);
-}
-
-.composer__compact-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--text);
-}
-
-.composer__compact-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.composer__compact-hint {
-  color: var(--text-3, var(--text-2));
-  font-size: var(--fs-xs, 12px);
-}
-
 /* ==========================================================================
  * v3 产品级设计收敛：输入框 = 页面唯一主要浮层容器
  * 20px 圆角 · 15/24 输入 · 工具条中性化 · 工作区/权限常驻下方 · 低频设置折叠
@@ -2842,140 +2678,6 @@ onMounted(() => {
   animation: none;
 }
 
-/* 输入框下方常驻元信息行：工作区（左）· Plan / 权限（右） */
-.composer__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 28px;
-  margin-top: 8px;
-  padding: 0 4px;
-}
-.composer__ws {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-.ws-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(320px, 46vw);
-  height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
-  line-height: 18px;
-  cursor: pointer;
-  transition:
-    background 120ms var(--ease-out),
-    color 120ms var(--ease-out);
-}
-.ws-chip:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-.ws-chip.is-default {
-  color: var(--text-3);
-}
-.ws-chip:disabled {
-  cursor: default;
-  opacity: 0.72;
-}
-.ws-chip svg {
-  flex: none;
-}
-.ws-chip__label {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.ws-chip__edit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  transition:
-    background 120ms var(--ease-out),
-    color 120ms var(--ease-out);
-}
-.ws-chip__edit:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-.ws-chip__input {
-  width: 260px;
-  max-width: 46vw;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border-accent);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent);
-}
-.composer__meta-right {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-.composer__meta :deep(.arc-select__btn) {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  color: var(--text-2);
-  font-size: 12px;
-  transition:
-    background 120ms var(--ease-out),
-    color 120ms var(--ease-out);
-}
-.composer__meta :deep(.arc-select__btn:hover:not(:disabled)) {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-.composer__meta :deep(.arc-select__chevron) {
-  color: var(--text-3);
-}
-.composer__meta :deep(.arc-select.is-danger .arc-select__btn) {
-  background: var(--st-error-tint);
-  color: var(--st-error);
-}
-.plan-chip {
-  height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--st-waiting);
-  font-size: 12px;
-  transition: background 120ms var(--ease-out);
-}
-.plan-chip:hover {
-  background: var(--st-waiting-tint);
-  color: var(--st-waiting);
-}
-.plan-chip__x {
-  color: var(--text-3);
-}
-
 /* 上下文预算：默认折叠成一行弱提示，按需展开 */
 .composer__adv {
   margin: 2px 4px 0;
@@ -3009,27 +2711,10 @@ onMounted(() => {
 .composer__adv-toggle:hover {
   color: var(--text-2);
 }
-.composer__foot {
-  margin: 6px 0 0;
-  padding: 0 6px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-3);
-}
-.composer__compact {
-  padding: 0 6px;
-}
-
-/* 窄屏 / 触屏：保证 36–44px 热区与元信息行可换行 */
+/* 窄屏 / 触屏：保证 36–44px 热区 */
 @media (max-width: 640px) {
   .composer__bar {
     flex-wrap: wrap;
-  }
-  .composer__meta {
-    flex-wrap: wrap;
-  }
-  .ws-chip__input {
-    width: 200px;
   }
 }
 @media (max-width: 767px), (pointer: coarse) {
@@ -3038,11 +2723,7 @@ onMounted(() => {
     height: 40px;
   }
   .composer__left :deep(.arc-select__btn),
-  .composer__left .model-picker__btn,
-  .composer__meta :deep(.arc-select__btn),
-  .composer__meta :deep(.perm-trigger),
-  .ws-chip,
-  .plan-chip {
+  .composer__left .model-picker__btn {
     height: 40px;
   }
 }

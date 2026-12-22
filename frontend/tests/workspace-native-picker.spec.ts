@@ -209,10 +209,14 @@ describe('工作区选择卡 · 前端接线', () => {
 
   it('新建任务可选择权限模式并随消息下发', () => {
     const composer = read('frontend', 'src', 'components', 'workbench', 'ComposerBar.vue')
+    const composer_meta = read('frontend', 'src', 'components', 'workbench', 'ComposerMetaBar.vue')
     const menu = read('frontend', 'src', 'components', 'workbench', 'PermissionMenu.vue')
     const permission = read('frontend', 'src', 'utils', 'permission.ts')
     expect(composer).toContain("defineModel<PermissionMode>('permission_mode'")
-    expect(composer).toContain('PermissionMenu')
+    // P3 拆分：权限菜单渲染在 ComposerMetaBar，ComposerBar 负责状态与事件接线
+    expect(composer).toContain('ComposerMetaBar')
+    expect(composer).toContain('@permission-pick="on_permission_pick"')
+    expect(composer_meta).toContain('PermissionMenu')
     expect(menu).toContain('如何批准 Agent 的操作？')
     for (const label of ['手动审批', '自动审批', '完全访问']) {
       expect(permission).toContain(label)

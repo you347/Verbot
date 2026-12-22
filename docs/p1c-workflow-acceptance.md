@@ -11,7 +11,7 @@
 | 前端类型检查 | `cd frontend; npm run type-check` | 通过（exit 0） |
 | 前端测试类型检查 | `cd frontend; npm run type-check:tests` | 通过（exit 0） |
 | 前端 Lint | `cd frontend; npm run lint` | 通过（0 error，3 条既有 warning：`react/chat/types.ts`、`utils/voiceStream.ts`） |
-| 前端全量测试 | `cd frontend; npx vitest run` | 90 passed / 1 skipped；1095 passed / 1 skipped |
+| 前端全量测试 | `cd frontend; npx vitest run` | 90 passed / 1 skipped；1100 passed / 1 skipped（含 P3 Composer 拆分用例） |
 | 前端生产构建 | `cd frontend; npm run build`（临时 `TEMP/TMP` 指向 `node_modules/.esbuild-tmp`，构建后清理） | 通过（exit 0） |
 | Java 单测 | `cd backend-java; mvn -q "-Dtest=ModelConnectionServiceTest,SessionMessageServiceImplTest" test` | 通过（exit 0） |
 | 契约检查 | `py scripts/check_contracts.py` | FAIL=0 WARN=16 |
