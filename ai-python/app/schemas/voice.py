@@ -99,6 +99,105 @@ class WakeLastResponse(BaseModel):
     at: int = Field(default=0, description="写入时间（Unix 秒），也是 since 的比较基准")
 
 
+class WakeQueueItem(BaseModel):
+    """唤醒指令队列条目（与 ``WakeController`` 写入 Redis 的条目一致）。
+
+    ``state`` 取值：``pending``（待消费）/ ``claimed``（前端已认领）/
+    ``prefilled``（已预填输入框）/ ``executed``（已建任务）/ ``fallback``（已交 Java 兜底）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    request_id: str = Field(description="指令唯一 ID（跨前端/Java 幂等键）")
+    text: str = Field(description="指令文本（已剪掉唤醒词且非空）")
+    matched: str = Field(default="wake", description="命中的唤醒方式")
+    at: float = Field(default=0.0, description="产生时间（epoch 秒，含小数）")
+    user_id: int = Field(default=0, description="归属用户 ID")
+    state: str = Field(default="pending", description="消费状态")
+    task_id: Optional[int] = Field(default=None, description="已建任务 ID（如有）")
+
+
+class WakeQueueResponse(BaseModel):
+    items: list[WakeQueueItem] = Field(default_factory=list, description="未消费的待办指令")
+    server_time: float = Field(default=0.0, description="服务端当前时间（epoch 秒）")
+
+
+class WakePresenceRequest(BaseModel):
+    """前端心跳：上报当前是否在线消费唤醒指令，以及兜底建任务上下文。"""
+
+    listening: bool = Field(default=False, description="语音唤醒消费开关是否开启")
+    visible: bool = Field(default=True, description="页面当前是否可见（非隐藏标签页/最小化）")
+    voice_page_open: bool = Field(default=False, description="当前是否位于 /voice 语音页")
+    wake_autosubmit: bool = Field(default=False, description="唤醒后是否自动提交执行")
+    busy: bool = Field(default=False, description="是否正在按压说话/识别中（忙时不投递给前端，交 Java 兜底）")
+    active_agent_id: Optional[int] = Field(default=None, gt=0, description="当前可用 Agent ID（供离线兜底复用）")
+    workspace_path: Optional[str] = Field(default=None, description="当前工作区路径（供离线兜底复用）")
+    wake_enabled: Optional[bool] = Field(default=None, description="同步守护常听 Redis 开关（传了才写）")
+
+
+class WakePresenceResponse(BaseModel):
+    ok: bool = True
+    server_time: float = 0.0
+    presence_ttl_s: float = 12.0
+
+
+class WakeClaimRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=128, description="待认领的指令 request_id")
+
+
+class WakeClaimResponse(BaseModel):
+    claimed: bool = Field(description="是否认领成功；False 表示已被兜底或其他客户端处理")
+    state: str = Field(default="pending")
+    task_id: Optional[int] = Field(default=None)
+
+
+class WakeAckRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=128)
+    ok: bool = Field(default=True, description="前端处理是否成功；False 会释放认领并触发兜底")
+    task_id: Optional[int] = Field(default=None, description="前端建好的任务 ID（成功时回填）")
+    state: Optional[str] = Field(default=None, description="显式目标状态（如 prefilled）")
+
+
+class WakeAckResponse(BaseModel):
+    ok: bool = True
+    state: str = "pending"
+
+
+class WakeTtsPlayingRequest(BaseModel):
+    """前端 TTS 播报状态上报：守护据此在播报期间抑制回声误唤醒。"""
+
+    playing: bool
+    text: Optional[str] = Field(default=None, max_length=2000, description="正在播报的文本（用于文本级回声剪除）")
+    duration_ms: Optional[int] = Field(default=None, ge=0, le=120000, description="预计播报时长（毫秒）")
+
+
+class WakeTtsPlayingResponse(BaseModel):
+    ok: bool = True
+
+
+class WakeHealthResponse(BaseModel):
+    enabled: bool = False
+    state: str = "unknown"
+    daemon: dict = Field(default_factory=dict)
+    presence: dict = Field(default_factory=dict)
+    queue_pending: int = 0
+    config: dict = Field(default_factory=dict)
+    metrics: dict = Field(default_factory=dict)
+    capture: dict = Field(default_factory=dict)
+
+
+class WakeModeRequest(BaseModel):
+    """运行时切换唤醒模式（写 Redis ``verbot:wake:mode``，守护 2 秒内生效，无需改 .env 重启）。"""
+
+    mode: str = Field(description="local_kws / asr_fallback / disabled；空串表示清除覆盖、回到环境变量配置")
+
+
+class WakeModeResponse(BaseModel):
+    ok: bool = True
+    mode: str
+    override: Optional[str] = None
+
+
 __all__ = [
     "AudioFormat",
     "VoiceAsrRequest",
@@ -106,4 +205,17 @@ __all__ = [
     "VoiceTtsRequest",
     "VoiceTtsResponse",
     "WakeLastResponse",
+    "WakeQueueItem",
+    "WakeQueueResponse",
+    "WakePresenceRequest",
+    "WakePresenceResponse",
+    "WakeClaimRequest",
+    "WakeClaimResponse",
+    "WakeAckRequest",
+    "WakeAckResponse",
+    "WakeTtsPlayingRequest",
+    "WakeTtsPlayingResponse",
+    "WakeHealthResponse",
+    "WakeModeRequest",
+    "WakeModeResponse",
 ]

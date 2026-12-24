@@ -34,9 +34,22 @@ import { getAgent, type AgentStatus } from '@/api/agent'
 import { useAgentStore } from '@/stores/agent'
 import { useTtsStore } from '@/stores/tts'
 import { createTask, executeTask } from '@/api/task'
-import { fetchWakeUtterance, type WakeUtterance } from '@/api/voice'
+import {
+  ackWakeItem,
+  claimWakeItem,
+  fetchWakeHealth,
+  fetchWakePending,
+  fetchWakeUtterance,
+  reportWakePresence,
+  setWakeMode,
+  type WakeHealth,
+  type WakeCaptureTelemetry,
+  type WakePresencePayload,
+  type WakeUtterance,
+} from '@/api/voice'
 import { MAX_RECORDING_MS, create_pcm_streamer, type PcmStreamer } from '@/utils/audio'
 import { createVoiceStream, type VoiceStreamSession } from '@/utils/voiceStream'
+import { buildWakeAckPlan, shouldConsumeWakeOnPage } from '@/utils/wakeArbitration'
 import StatusDot from '@/components/StatusDot.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import VoiceAvatar from '@/components/VoiceAvatar.vue'
@@ -480,15 +493,15 @@ async function handle_agent_change(agent_id: number): Promise<void> {
 }
 
 /** 把（可能已被用户改过的）识别文本创建成任务并立即下发执行 */
-async function submit_task(): Promise<void> {
+async function submit_task(): Promise<number | null> {
   const content = display_text.value.trim()
   if (!content) {
     ElMessage.warning('文本为空，请先说话或手动输入')
-    return
+    return null
   }
   if (!selected_agent_id.value) {
     ElMessage.warning('请先选择要执行的 Agent')
-    return
+    return null
   }
   submitting_task.value = true
   try {
@@ -498,7 +511,7 @@ async function submit_task(): Promise<void> {
     }
     if (!submit_workspace.value) {
       ElMessage.error('该 Agent 没有配置工作区，请先到「智能体管理」里设置')
-      return
+      return null
     }
     const created = await createTask({
       agent_id: selected_agent_id.value,
@@ -511,9 +524,11 @@ async function submit_task(): Promise<void> {
     // 创建不等于执行：与任务页一致，再显式下发一次执行指令
     await executeTask(created.task_id)
     ElMessage.success(`已创建任务 #${created.task_id} 并下发执行`)
+    return created.task_id
   } catch {
     // 409（Agent 并发上限）等由 request.ts 统一提示，不再重复弹窗
     flash_avatar_error()
+    return null
   } finally {
     submitting_task.value = false
   }
@@ -664,8 +679,14 @@ const avatar_state_text = computed(
 const WAKE_LISTEN_KEY = 'verbot_voice_wake_listen'
 /** localStorage 键：唤醒后自动提交开关 */
 const WAKE_AUTOSUBMIT_KEY = 'verbot_voice_wake_autosubmit'
-/** 轮询间隔：2 秒 */
-const WAKE_POLL_MS = 2000
+/** 指令队列轮询间隔：1.5 秒 */
+const WAKE_POLL_MS = 1500
+/** 前端 presence 心跳间隔（服务端 TTL 12 秒，5 秒一跳足够稳健） */
+const WAKE_PRESENCE_MS = 5000
+/** 收音遥测拉取间隔（毫秒）：1s 一次保证开始/结束状态及时上屏 */
+const WAKE_CAPTURE_POLL_MS = 1000
+/** 收音倒计时本地平滑刷新节拍（毫秒） */
+const WAKE_TICK_MS = 200
 
 /** 唤醒监听开关（默认关） */
 const wake_listen = ref(false)
@@ -681,20 +702,148 @@ let wake_session_started_at = 0
 let wake_timer: ReturnType<typeof setInterval> | null = null
 /** 请求在途标记：避免慢请求与 2 秒节拍叠加 */
 let wake_polling = false
+/** presence 心跳定时器与在途标记 */
+let wake_presence_timer: ReturnType<typeof setInterval> | null = null
+let wake_presence_sending = false
+/** 本页正在处理的 request_id（防轮询重叠重复认领） */
+const inflight_wake_ids = new Set<string>()
+/** 链路诊断与唤醒模式 */
+const wake_health = ref<WakeHealth | null>(null)
+const wake_health_loading = ref(false)
+const wake_mode = ref<'asr_fallback' | 'local_kws' | 'disabled'>('asr_fallback')
+const wake_mode_changing = ref(false)
+
+/* ------------------- 唤醒收音动画与倒计时（实时遥测驱动） ------------------- */
+
+/** 最近一次收到 capture 遥测的本地时间戳（ms），用于两次拉取之间平滑推算 */
+const capture_received_at_ms = ref(0)
+/** 本地时钟心跳：驱动进度条与剩余秒数平滑走动 */
+const capture_tick_ms = ref(Date.now())
+let wake_capture_timer: ReturnType<typeof setInterval> | null = null
+let wake_capture_last_poll = 0
+
+interface CaptureView {
+  active: boolean
+  stage: string
+  maxS: number
+  silenceS: number
+  elapsedS: number
+  remainingS: number
+  progressPct: number
+  silenceLeftS: number | null
+  startedClock: string
+  partialText: string
+  inSpeech: boolean
+  statusText: string
+  subText: string
+}
+
+const capture_view = computed<CaptureView>(() => {
+  const cap: WakeCaptureTelemetry = wake_health.value?.capture || wake_health.value?.daemon?.capture || { active: false }
+  const maxS = Math.max(1, Number(cap.max_s || wake_health.value?.config?.utterance_max_s || 12))
+  const silenceS = Math.max(0.2, Number(cap.silence_s || wake_health.value?.config?.utterance_silence_s || 0.9))
+  const keywords = (wake_health.value?.config?.keywords || []).join(' / ') || '你好沃博特'
+  const stage = String(cap.stage || wake_health.value?.daemon?.stage || 'passive_listening')
+
+  if (!cap.active || !cap.started_at) {
+    return {
+      active: false,
+      stage: 'passive_listening',
+      maxS,
+      silenceS,
+      elapsedS: 0,
+      remainingS: maxS,
+      progressPct: 0,
+      silenceLeftS: null,
+      startedClock: '',
+      partialText: '',
+      inSpeech: false,
+      statusText: `待唤醒 · 说「${keywords}」后自动开始录音`,
+      subText: `单轮最长 ${Math.round(maxS)} 秒 · 说完停顿约 ${silenceS} 秒自动结束`,
+    }
+  }
+
+  // 在两次 1s 拉取之间按本地时钟平滑推算已录秒数
+  const driftS = capture_received_at_ms.value > 0 ? Math.max(0, (capture_tick_ms.value - capture_received_at_ms.value) / 1000) : 0
+  const baseElapsed = Number(cap.elapsed_s ?? Math.max(0, capture_tick_ms.value / 1000 - Number(cap.started_at)))
+  const elapsedS = Math.min(maxS, Math.max(0, baseElapsed + driftS))
+  const remainingS = Math.max(0, maxS - elapsedS)
+  const partialTxt = String(cap.partial_text || '')
+  let silenceLeftS: number | null = null
+  if (partialTxt && cap.silence_remaining_s !== null && cap.silence_remaining_s !== undefined) {
+    silenceLeftS = Math.max(0, Number(cap.silence_remaining_s) - driftS)
+  }
+  const startedDate = new Date(Number(cap.started_at) * 1000)
+  const startedClock = startedDate.toLocaleTimeString('zh-CN', { hour12: false })
+  const inSpeech = Boolean(cap.in_speech) || (partialTxt.length > 0 && (silenceLeftS === null || silenceLeftS > silenceS - 0.5))
+
+  let statusText = '已唤醒 · 正在收音（请直接说出指令）'
+  if (partialTxt) statusText = inSpeech ? '正在收音 · 正在识别指令' : '正在收音 · 听到停顿，准备收口'
+
+  let subText = `已录 ${elapsedS.toFixed(1)} 秒，最长还可录 ${remainingS.toFixed(1)} 秒`
+  if (silenceLeftS !== null) {
+    subText = `停顿 ${silenceLeftS.toFixed(1)} 秒后自动提交（最长还剩 ${remainingS.toFixed(1)} 秒）`
+  }
+
+  return {
+    active: true,
+    stage,
+    maxS,
+    silenceS,
+    elapsedS,
+    remainingS,
+    progressPct: Math.min(100, (elapsedS / maxS) * 100),
+    silenceLeftS,
+    startedClock,
+    partialText: partialTxt,
+    inSpeech,
+    statusText,
+    subText,
+  }
+})
+
+function start_wake_capture_loop(): void {
+  stop_wake_capture_loop()
+  capture_tick_ms.value = Date.now()
+  wake_capture_last_poll = 0
+  wake_capture_timer = setInterval(() => {
+    capture_tick_ms.value = Date.now()
+    const now = capture_tick_ms.value
+    if (now - wake_capture_last_poll >= WAKE_CAPTURE_POLL_MS) {
+      wake_capture_last_poll = now
+      void refresh_wake_health().then(() => {
+        capture_received_at_ms.value = Date.now()
+      })
+    }
+  }, WAKE_TICK_MS)
+}
+
+function stop_wake_capture_loop(): void {
+  if (wake_capture_timer !== null) {
+    clearInterval(wake_capture_timer)
+    wake_capture_timer = null
+  }
+}
+/** 前端目前能看到的麦克风占用说明（诊断卡片） */
+const mic_diag_label = computed(() => {
+  if (recording.value) return '按压说话占用中'
+  if (recognizing.value) return '语音识别收尾中'
+  return '页面麦克风空闲（守护独立采集）'
+})
 
 /** 唤醒块的状态提示：只在真实开关状态与真实最近指令上做判断 */
 const wake_hint = computed(() => {
   if (!wake_listen.value) {
-    return '开启后每 2 秒向唤醒守护进程取一次指令；关闭即停止轮询。'
+    return '页面在线但未勾选唤醒消费：守护听到的唤醒指令将交由 Java 直接建任务兜底。'
   }
   if (recording.value || recognizing.value) {
-    return '正在按压说话，唤醒轮询已暂停（避免两路同时识别、重复提交）。'
+    return '正在按压说话，页面消费暂停并通知守护改走 Java 兜底（避免两路同时识别）。'
   }
   if (last_wake.value) {
     const at = new Date(last_wake.value.at * 1000).toLocaleTimeString()
     return `唤醒监听中 · 最近一条指令（${at}）：${last_wake.value.text}`
   }
-  return '唤醒监听中：说「你好，沃博特，…」即可把指令填进上方「识别文本」。'
+  return '唤醒监听中：本页在线可见时指令投递到本页认领处理，离开/隐藏页面自动转 Java 兜底。'
 })
 
 function load_wake_prefs(): void {
@@ -739,38 +888,113 @@ function stop_wake_poll(): void {
   }
 }
 
+function current_wake_presence(): WakePresencePayload {
+  return {
+    listening: wake_listen.value,
+    visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+    voice_page_open: true,
+    wake_autosubmit: wake_autosubmit.value,
+    busy: recording.value || recognizing.value,
+    active_agent_id: selected_agent_id.value || null,
+    workspace_path: submit_workspace.value || null,
+  }
+}
+
+async function send_wake_presence(extra: Partial<WakePresencePayload> = {}): Promise<void> {
+  if (wake_presence_sending) return
+  wake_presence_sending = true
+  try {
+    await reportWakePresence({ ...current_wake_presence(), ...extra })
+  } catch {
+    // Python 服务暂不可达：守护不在线时也无需投递，心跳下一拍继续重试
+  } finally {
+    wake_presence_sending = false
+  }
+}
+
+function start_wake_presence_loop(): void {
+  if (wake_presence_timer !== null) clearInterval(wake_presence_timer)
+  void send_wake_presence()
+  void refresh_wake_health()
+  wake_presence_timer = setInterval(() => {
+    void send_wake_presence()
+    void refresh_wake_health()
+  }, WAKE_PRESENCE_MS)
+}
+
+function stop_wake_presence_loop(): void {
+  if (wake_presence_timer !== null) {
+    clearInterval(wake_presence_timer)
+    wake_presence_timer = null
+  }
+}
+
+function apply_wake_text(text: string): void {
+  manual_edited = false
+  partial_text.value = ''
+  recognized_text.value = text
+  display_text.value = text
+}
+
 async function poll_wake(): Promise<void> {
   if (!wake_listen.value) return
   // C3：页面不可见时不动
-  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+  const pageVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
+  if (!shouldConsumeWakeOnPage({
+    listening: wake_listen.value,
+    voicePageOpen: true,
+    visible: pageVisible,
+    busy: recording.value || recognizing.value,
+  })) return
   // C5：按压说话 / 识别中一律暂停，避免浏览器麦克风与守护进程两路同时识别
   if (recording.value || recognizing.value) return
   if (wake_polling) return
   wake_polling = true
   try {
+    // 1) 兼容旧通道（无页面/回退链路 publish_utterance 写的 last 记录）
     const utterance = await fetchWakeUtterance(wake_since)
-    if (!utterance) return
-    // C5：请求在途期间用户开始录音 → 丢弃本轮结果
-    if (recording.value || recognizing.value) return
+    if (utterance) {
+      wake_since = utterance.at
+      if (utterance.at >= wake_session_started_at) {
+        const legacyText = (utterance.text ?? '').trim()
+        if (legacyText && !recording.value && !recognizing.value) {
+          last_wake.value = utterance
+          apply_wake_text(legacyText)
+          ElMessage.info(`语音唤醒：「${legacyText}」`)
+          if (wake_autosubmit.value) await submit_task()
+        }
+      }
+    }
 
-    wake_since = utterance.at
-    // 冷启动不把历史遗留的指令当成刚唤醒的：只推进 since
-    if (utterance.at < wake_session_started_at) return
-
-    const text = (utterance.text ?? '').trim()
-    // C4：空文本 / 纯空白直接忽略（since 已推进，不会反复重试同一条）
-    if (!text) return
-
-    last_wake.value = utterance
-    // 覆盖而非追加：唤醒指令是新的意图，不跟上一段残留拼接
-    manual_edited = false
-    partial_text.value = ''
-    recognized_text.value = text
-    display_text.value = text
-
-    ElMessage.info(`语音唤醒：「${text}」`)
-    if (wake_autosubmit.value) {
-      await submit_task()
+    // 2) 新共享队列：页面在线且就绪时守护只写队列，前端原子 claim 与 Java 兜底互斥
+    const pending = await fetchWakePending()
+    for (const item of (pending.items || []).slice(0, 3)) {
+      if (item.state !== 'pending') continue
+      if (inflight_wake_ids.has(item.request_id)) continue
+      if (recording.value || recognizing.value) break
+      inflight_wake_ids.add(item.request_id)
+      try {
+        const claim = await claimWakeItem(item.request_id)
+        if (!claim.claimed) continue
+        const text = (item.text || '').trim()
+        if (!text) {
+          await ackWakeItem({ request_id: item.request_id, ok: false })
+          continue
+        }
+        apply_wake_text(text)
+        last_wake.value = { text, matched: item.matched || 'wake', at: Math.round(item.at || Date.now() / 1000) }
+        ElMessage.info(`语音唤醒：「${text}」`)
+        const taskId = wake_autosubmit.value ? await submit_task() : null
+        // 建单失败传 ok=false：立即释放给守护触发 Java 兜底，绝不把指令卡死在页面上
+        await ackWakeItem({
+          request_id: item.request_id,
+          ...buildWakeAckPlan(wake_autosubmit.value, taskId),
+        })
+      } catch {
+        await ackWakeItem({ request_id: item.request_id, ok: false }).catch(() => undefined)
+      } finally {
+        inflight_wake_ids.delete(item.request_id)
+      }
     }
   } catch {
     // 轮询失败不打扰用户：守护进程可能没起，下一拍继续试
@@ -791,15 +1015,51 @@ function handle_wake_listen_change(value: string | number | boolean): void {
     start_wake_poll()
   }
   persist_wake_prefs()
+  // 显式开关同步守护常听 Redis 开关（避免开关显示开、守护却关着）
+  void send_wake_presence({ wake_enabled: wake_listen.value })
+  void refresh_wake_health()
 }
 
 function handle_wake_autosubmit_change(value: string | number | boolean): void {
   wake_autosubmit.value = Boolean(value)
   persist_wake_prefs()
+  void send_wake_presence()
 }
 
-/** 页面重新可见时立刻补拉一次，不必等下一拍 */
+async function refresh_wake_health(): Promise<void> {
+  if (wake_health_loading.value) return
+  wake_health_loading.value = true
+  try {
+    const h = await fetchWakeHealth()
+    wake_health.value = h
+    capture_received_at_ms.value = Date.now()
+    const m = h.config?.wake_mode
+    if (m === 'local_kws' || m === 'asr_fallback' || m === 'disabled') wake_mode.value = m
+  } catch {
+    // 诊断拉取失败保留上次数据，不伪造「正常」
+  } finally {
+    wake_health_loading.value = false
+  }
+}
+
+async function handle_wake_mode_change(value: string): Promise<void> {
+  if (value !== 'asr_fallback' && value !== 'local_kws' && value !== 'disabled') return
+  wake_mode_changing.value = true
+  try {
+    const res = await setWakeMode(value)
+    wake_mode.value = value
+    ElMessage.success(`唤醒模式已切换为 ${res.mode}（守护 2 秒内生效）`)
+  } catch {
+    ElMessage.warning('切换唤醒模式失败：请确认 Python 服务可用')
+    void refresh_wake_health()
+  } finally {
+    wake_mode_changing.value = false
+  }
+}
+
+/** 页面可见性变化：立即同步 presence（隐藏时立刻让守护转 Java 兜底），可见时补拉 */
 function on_visibility_change(): void {
+  void send_wake_presence()
   if (!wake_listen.value) return
   if (document.visibilityState !== 'visible') return
   void poll_wake()
@@ -827,12 +1087,23 @@ onMounted(async () => {
   // 全局唤醒：恢复上次偏好；上次若开着，进页面就开始轮询
   load_wake_prefs()
   document.addEventListener('visibilitychange', on_visibility_change)
+  start_wake_presence_loop()
+  start_wake_capture_loop()
   if (wake_listen.value) start_wake_poll()
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', on_visibility_change)
   stop_wake_poll()
+  stop_wake_presence_loop()
+  stop_wake_capture_loop()
+  // 离开 /voice：立刻告知守护前端不再在线消费，后续唤醒直接走 Java 兜底
+  void reportWakePresence({
+    listening: false,
+    visible: false,
+    voice_page_open: false,
+    wake_autosubmit: false,
+  }).catch(() => undefined)
   wsClient.off<AgentStatusEventData>('agent_status', handle_agent_status)
   wsClient.off<TaskProgressEventData>('task_progress', handle_task_progress)
   wsClient.off<NotificationEventData>('notification', handle_notification)
@@ -1017,6 +1288,92 @@ onBeforeUnmount(() => {
           />
         </div>
         <p class="voice__hint">{{ wake_hint }}</p>
+
+        <!-- 唤醒收音可视化：什么时候开始录制、录了多久、还剩多久一目了然 -->
+        <div
+          class="voice-wake-capture"
+          :class="{
+            'voice-wake-capture--active': capture_view.active,
+            'voice-wake-capture--speaking': capture_view.active && capture_view.inSpeech,
+          }"
+          :data-stage="capture_view.stage"
+        >
+          <div class="voice-wake-capture__head">
+            <span class="voice-wake-capture__status">
+              <span class="voice-wake-capture__dot" />
+              {{ capture_view.statusText }}
+            </span>
+            <span class="voice-wake-capture__timer">
+              <template v-if="capture_view.active">
+                {{ capture_view.elapsedS.toFixed(1) }}s / {{ Math.round(capture_view.maxS) }}s
+              </template>
+              <template v-else>最长 {{ Math.round(capture_view.maxS) }}s</template>
+            </span>
+          </div>
+
+          <template v-if="capture_view.active">
+            <div class="voice-wake-capture__body">
+              <div class="voice-wake-capture__eq" aria-hidden="true">
+                <span v-for="i in 9" :key="i" :style="{ animationDelay: `${(i % 5) * 0.11}s` }" />
+              </div>
+              <div class="voice-wake-capture__meta">
+                <span>开始录制：{{ capture_view.startedClock }}</span>
+                <span>剩余 {{ capture_view.remainingS.toFixed(1) }}s</span>
+              </div>
+            </div>
+            <div class="voice-wake-capture__track">
+              <div
+                class="voice-wake-capture__bar"
+                :style="{ width: `${capture_view.progressPct}%` }"
+              />
+            </div>
+            <p class="voice-wake-capture__sub">{{ capture_view.subText }}</p>
+            <p v-if="capture_view.partialText" class="voice-wake-capture__text">
+              {{ capture_view.partialText }}
+            </p>
+            <p v-else class="voice-wake-capture__sub">唤醒已确认，麦克风正在采集你的指令……</p>
+          </template>
+
+          <p v-else class="voice-wake-capture__sub">{{ capture_view.subText }}（停顿 {{ capture_view.silenceS }}s 收口）</p>
+        </div>
+
+        <div class="voice__setting-row">
+          <span>唤醒引擎</span>
+          <el-select
+            :model-value="wake_mode"
+            size="small"
+            style="width: 210px"
+            :loading="wake_mode_changing"
+            @change="handle_wake_mode_change"
+          >
+            <el-option label="本地 KWS（离线·低功耗）" value="local_kws" />
+            <el-option label="ASR 关键词（兼容回退）" value="asr_fallback" />
+            <el-option label="关闭唤醒（不监听）" value="disabled" />
+          </el-select>
+        </div>
+
+        <div class="voice__wake-diag">
+          <div class="voice__wake-diag-head">
+            <span class="voice__hint">链路诊断</span>
+            <el-button size="small" text :loading="wake_health_loading" @click="refresh_wake_health">
+              刷新状态
+            </el-button>
+          </div>
+          <template v-if="wake_health">
+            <p class="voice__hint">
+              守护：{{ wake_health.daemon?.state_label || wake_health.state }} · 阶段
+              {{ wake_health.daemon?.stage || 'passive_listening' }} · VAD {{ wake_health.config?.require_vad ? '开' : '关' }} ·
+              关键词 {{ (wake_health.config?.keywords || []).join(' / ') || '你好沃博特' }}
+            </p>
+            <p class="voice__hint">麦克风：{{ mic_diag_label }} · 待认领队列 {{ wake_health.queue_pending }} 条</p>
+            <p class="voice__hint">
+              指标：KWS {{ wake_health.metrics?.kws_detected ?? 0 }} · ASR兜底 {{ wake_health.metrics?.asr_fallback_used ?? 0 }} ·
+              VAD起 {{ wake_health.metrics?.vad_started ?? 0 }} · 漏唤醒 {{ wake_health.metrics?.missed_wake ?? 0 }} ·
+              回声过滤 {{ wake_health.metrics?.echo_filtered ?? 0 }}
+            </p>
+          </template>
+          <p v-else class="voice__hint">尚未获取到守护诊断信息（Python 服务可能未启动）。</p>
+        </div>
 
         <div v-if="last_tts" class="voice__last-tts">
           <el-tag size="small" effect="plain">最近播报请求</el-tag>
@@ -1249,6 +1606,187 @@ onBeforeUnmount(() => {
   font-size: var(--fs-xs);
   text-align: center;
   min-height: 18px;
+}
+
+.voice__wake-diag {
+  margin-top: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-color, rgba(0, 0, 0, 0.08));
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.voice__wake-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.voice-wake-capture {
+  margin: var(--sp-2) 0 var(--sp-3);
+  padding: var(--sp-3);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-color, rgba(0, 0, 0, 0.08));
+  background: var(--surface-2, rgba(0, 0, 0, 0.03));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition:
+    border-color 0.25s ease,
+    background 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.voice-wake-capture--active {
+  border-color: color-mix(in srgb, var(--st-error, #e5484d) 55%, transparent);
+  background: color-mix(in srgb, var(--st-error, #e5484d) 7%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-error, #e5484d) 12%, transparent);
+}
+
+.voice-wake-capture__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-wake-capture__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm, 13px);
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.voice-wake-capture__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--st-idle, #9ca3af);
+  flex-shrink: 0;
+}
+
+.voice-wake-capture--active .voice-wake-capture__dot {
+  background: var(--st-error, #e5484d);
+  animation: wake-rec-dot 1.2s ease-in-out infinite;
+}
+
+.voice-wake-capture__timer {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs, 12px);
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-idle, #9ca3af) 14%, transparent);
+  color: var(--text-2);
+}
+
+.voice-wake-capture--active .voice-wake-capture__timer {
+  background: color-mix(in srgb, var(--st-error, #e5484d) 16%, transparent);
+  color: var(--st-error, #e5484d);
+}
+
+.voice-wake-capture__body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.voice-wake-capture__eq {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+}
+
+.voice-wake-capture__eq span {
+  width: 4px;
+  height: 8px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--st-error, #e5484d) 55%, transparent);
+  animation: wake-eq-calm 1.8s ease-in-out infinite;
+}
+
+.voice-wake-capture--speaking .voice-wake-capture__eq span {
+  background: var(--st-error, #e5484d);
+  animation: wake-eq-live 0.72s ease-in-out infinite;
+}
+
+.voice-wake-capture__meta {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-wake-capture__track {
+  height: 6px;
+  width: 100%;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--st-error, #e5484d) 14%, transparent);
+  overflow: hidden;
+}
+
+.voice-wake-capture__bar {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--st-error, #e5484d);
+  transition: width 0.2s linear;
+}
+
+.voice-wake-capture__sub {
+  margin: 0;
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-2);
+}
+
+.voice-wake-capture__text {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent, #4f46e5) 10%, transparent);
+  color: var(--text-1);
+  font-size: var(--fs-sm, 13px);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+@keyframes wake-rec-dot {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-error, #e5484d) 45%, transparent);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--st-error, #e5484d) 0%, transparent);
+  }
+}
+
+@keyframes wake-eq-calm {
+  0%,
+  100% {
+    height: 6px;
+  }
+  50% {
+    height: 13px;
+  }
+}
+
+@keyframes wake-eq-live {
+  0%,
+  100% {
+    height: 7px;
+  }
+  50% {
+    height: 26px;
+  }
 }
 
 .voice__setting-row {

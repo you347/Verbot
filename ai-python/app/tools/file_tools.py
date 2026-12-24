@@ -93,10 +93,30 @@ _LEGACY_OFFICE_EXTS = frozenset({".doc", ".xls"})
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm", ".m4v", ".mpg", ".mpeg"})
 
 _SUPPORTED_DESC = (
-    "PDF / DOCX / XLSX / TXT / MD / CSV / JSON / HTML / 常见代码文本"
-    "（.py/.js/.ts/.tsx/.jsx/.vue/.java/.go/.rs/.c/.h/.cpp/.hpp/.css/.scss/"
-    ".yaml/.yml/.toml/.ini/.xml/.sql/.sh）"
+    "PDF / DOCX / XLSX 及纯文本类文件（TXT / MD / CSV / JSON / HTML / 常见代码与配置文本，"
+    "如 .py/.js/.ts/.vue/.java/.go/.rs/.prisma/.graphql/.proto 等）"
 )
+
+#: 未知/无扩展名文件的文本嗅探窗口（字节）：用于支持 .prisma、Dockerfile、Makefile 等
+#: 未逐一枚举的源码/配置文本；二进制（含 NUL 或控制字符比例过高）仍拒绝。
+_TEXT_SNIFF_BYTES = 8192
+
+
+def _looks_like_text(path: Path) -> bool:
+    """保守嗅探：文件头部无 NUL 且控制字符比例极低才视为纯文本。"""
+    try:
+        with path.open("rb") as handle:
+            sample = handle.read(_TEXT_SNIFF_BYTES)
+    except OSError:
+        return False
+    if not sample:
+        return True
+    if b"\x00" in sample:
+        return False
+    # 允许常见空白控制符（\t \n \r \f \b），其余控制字节超过 2% 视为二进制
+    allowed = {8, 9, 10, 12, 13}
+    control = sum(1 for byte in sample if byte < 32 and byte not in allowed)
+    return (control / len(sample)) <= 0.02
 
 
 def _elapsed_ms(start: float) -> int:
@@ -428,14 +448,19 @@ async def file_read(
         )
 
     page_count: Optional[int] = None
-    if ext in _PDF_EXTS or ext in _DOCX_EXTS or ext in _XLSX_EXTS or ext in _TEXT_EXTS:
+    known_text_ok = ext in _PDF_EXTS or ext in _DOCX_EXTS or ext in _XLSX_EXTS or ext in _TEXT_EXTS
+    # 2026-12-22：.prisma / Dockerfile / Makefile 等未逐一枚举的纯文本源码与配置；
+    # 仍受路径白名单、敏感文件拦截、类型黑名单、大小上限与文本嗅探共同约束。
+    if not known_text_ok:
+        known_text_ok = await asyncio.to_thread(_looks_like_text, resolved)
+    if known_text_ok:
         # R-01：解析/读盘是同步 IO，卸载到线程池；异常仍按原语义向上抛。
         content, page_count = await asyncio.to_thread(_read_file_content, resolved, ext, page)
     else:
         return ToolResult(
             tool="file_read",
             ok=False,
-            message=f"不支持的格式（{ext or '无扩展名'}）：P1 支持 {_SUPPORTED_DESC}",
+            message=f"不支持的格式（{ext or '无扩展名'}）：非文本/二进制文件不读取；支持 {_SUPPORTED_DESC}",
             elapsed_ms=_elapsed_ms(start),
         )
 

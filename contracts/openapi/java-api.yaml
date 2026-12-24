@@ -17022,6 +17022,10 @@ components:
           type: string
           nullable: true
           description: 会话标识；有值则透传，为空时由服务端生成
+        request_id:
+          type: string
+          nullable: true
+          description: 可选幂等请求 ID；同一 request_id 重发/跨端兜底只建一个任务并返回原 task_id
 
     WakeExecuteData:
       type: object

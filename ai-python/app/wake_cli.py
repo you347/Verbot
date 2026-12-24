@@ -132,6 +132,12 @@ def _config_echo() -> dict[str, Any]:
         "utterance_max_s": config.utterance_max_s,
         "ack_delay_s": config.ack_delay_s,
         "reply_text": config.reply_text,
+        "wake_mode": config.wake_mode,
+        "require_vad": config.require_vad,
+        "local_model": config.local_model,
+        "preroll_ms": config.preroll_ms,
+        "postroll_ms": config.postroll_ms,
+        "ui_claim_timeout_s": config.ui_claim_timeout_s,
         "env": {
             "VERBOT_WAKE_COOLDOWN": os.getenv("VERBOT_WAKE_COOLDOWN", ""),
             "VERBOT_WAKE_CONFIRM": os.getenv("VERBOT_WAKE_CONFIRM", ""),
@@ -139,6 +145,9 @@ def _config_echo() -> dict[str, Any]:
             "VERBOT_WAKE_MAX_UTTERANCE": os.getenv("VERBOT_WAKE_MAX_UTTERANCE", ""),
             "VERBOT_WAKE_ACK_DELAY": os.getenv("VERBOT_WAKE_ACK_DELAY", ""),
             "VERBOT_WAKE_REPLY": os.getenv("VERBOT_WAKE_REPLY", ""),
+            "VERBOT_WAKE_MODE": os.getenv("VERBOT_WAKE_MODE", ""),
+            "VERBOT_WAKE_REQUIRE_VAD": os.getenv("VERBOT_WAKE_REQUIRE_VAD", ""),
+            "VERBOT_WAKE_LOCAL_MODEL": os.getenv("VERBOT_WAKE_LOCAL_MODEL", ""),
         },
     }
 

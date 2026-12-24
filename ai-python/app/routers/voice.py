@@ -74,7 +74,20 @@ from app.schemas.voice import (
     VoiceAsrResponse,
     VoiceTtsRequest,
     VoiceTtsResponse,
+    WakeAckRequest,
+    WakeAckResponse,
+    WakeClaimRequest,
+    WakeClaimResponse,
     WakeLastResponse,
+    WakeModeRequest,
+    WakeModeResponse,
+    WakePresenceRequest,
+    WakePresenceResponse,
+    WakeQueueItem,
+    WakeQueueResponse,
+    WakeTtsPlayingRequest,
+    WakeTtsPlayingResponse,
+    WakeHealthResponse,
 )
 from app.schemas.voice_stream import (
     UPSTREAM_CLOSE,
@@ -85,7 +98,8 @@ from app.schemas.voice_stream import (
 )
 from app.services import asr, auth_session, tts
 from app.services.vad import get_vad
-from app.services.wake import LAST_KEY
+from app.services import wake_arbitration as wake_arb
+from app.services.wake import LAST_KEY, WakeConfig, WakeController, fallback_status
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +332,286 @@ async def get_last_wake(
         return None
     logger.info("前端取走唤醒指令：at=%s len=%d", at, len(str(payload.get("text") or "")))
     return WakeLastResponse(**payload)
+
+
+def _wake_redis():
+    """取 FastAPI 进程内的 Redis 单例（所有唤醒路由统一入口，便于测试 monkeypatch）。"""
+    return core_state.get_redis()
+
+
+@router.get(
+    "/wake/pending",
+    response_model=WakeQueueResponse,
+    summary="列出当前用户尚未消费（pending / claimed）的唤醒指令",
+)
+async def list_wake_pending(
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakeQueueResponse:
+    redis = _wake_redis()
+    uid = int(identity.user_id)
+    try:
+        items = await wake_arb.list_pending_items(redis, uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("读取唤醒待办队列失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    valid: list[WakeQueueItem] = []
+    for item in items:
+        try:
+            valid.append(WakeQueueItem(**item))
+        except Exception:  # noqa: BLE001 - 跳过损坏条目，不阻断其它指令
+            logger.warning("跳过格式异常的唤醒队列条目：keys=%s", list(item.keys()))
+    return WakeQueueResponse(items=valid, server_time=time.time())
+
+
+@router.post(
+    "/wake/presence",
+    response_model=WakePresenceResponse,
+    summary="上报语音页在线/可见/监听心跳（驱动无页面 Java 兜底与开关同步）",
+)
+async def report_wake_presence(
+    payload: WakePresenceRequest,
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakePresenceResponse:
+    redis = _wake_redis()
+    uid = int(identity.user_id)
+    data = {
+        "listening": bool(payload.listening),
+        "visible": bool(payload.visible),
+        "voice_page_open": bool(payload.voice_page_open),
+        "busy": bool(payload.busy),
+        "wake_autosubmit": bool(payload.wake_autosubmit),
+        "active_agent_id": payload.active_agent_id,
+        "workspace_path": payload.workspace_path,
+    }
+    try:
+        await wake_arb.write_presence(redis, uid, data)
+        if payload.wake_enabled is not None:
+            await WakeController(redis_client=redis).set_enabled(bool(payload.wake_enabled))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("写入唤醒前端在线状态失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    return WakePresenceResponse(ok=True, server_time=time.time(), presence_ttl_s=wake_arb.PRESENCE_TTL_S)
+
+
+@router.post(
+    "/wake/claim",
+    response_model=WakeClaimResponse,
+    summary="原子认领一条待消费唤醒指令（与 Java 兜底互斥）",
+)
+async def claim_wake_command(
+    payload: WakeClaimRequest,
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakeClaimResponse:
+    redis = _wake_redis()
+    uid = int(identity.user_id)
+    try:
+        claimed, item = await wake_arb.claim_item(redis, uid, payload.request_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("认领唤醒指令失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    item = item or {}
+    return WakeClaimResponse(
+        claimed=bool(claimed),
+        state=str(item.get("state") or "pending"),
+        task_id=item.get("task_id") if isinstance(item.get("task_id"), int) else None,
+    )
+
+
+@router.post(
+    "/wake/ack",
+    response_model=WakeAckResponse,
+    summary="回执唤醒指令消费结果（建单成功写幂等 task_id；失败释放回队列供兜底）",
+)
+async def ack_wake_command(
+    payload: WakeAckRequest,
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakeAckResponse:
+    redis = _wake_redis()
+    uid = int(identity.user_id)
+    try:
+        ok, item = await wake_arb.ack_item(
+            redis,
+            uid,
+            payload.request_id,
+            ok=payload.ok,
+            task_id=payload.task_id,
+            state=payload.state,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("回执唤醒指令失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    if not ok or item is None:
+        return WakeAckResponse(ok=False, state="missing")
+    return WakeAckResponse(ok=True, state=str(item.get("state") or "pending"))
+
+
+@router.post(
+    "/wake/tts-playing",
+    response_model=WakeTtsPlayingResponse,
+    summary="上报浏览器/前端 TTS 播报状态（守护据此抑制回声误唤醒）",
+)
+async def report_wake_tts_playing(
+    payload: WakeTtsPlayingRequest,
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakeTtsPlayingResponse:
+    redis = _wake_redis()
+    uid = int(identity.user_id)
+    try:
+        await wake_arb.write_tts_playing(
+            redis,
+            uid,
+            playing=payload.playing,
+            text=payload.text or "",
+            duration_ms=payload.duration_ms,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("写入 TTS 播报状态失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    return WakeTtsPlayingResponse(ok=True)
+
+
+@router.get(
+    "/wake/health",
+    response_model=WakeHealthResponse,
+    summary="唤醒守护运行状态、阶段、配置与指标（设置页/链路诊断用）",
+)
+async def get_wake_health(
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakeHealthResponse:
+    uid = int(identity.user_id)
+    cfg = WakeConfig.from_env()
+    redis = None
+    enabled = False
+    mode_override: Optional[str] = None
+    presence: dict = {}
+    queue_pending = 0
+    redis_error = ""
+    try:
+        redis = _wake_redis()
+        ctrl = WakeController(redis_client=redis)
+        enabled = await ctrl.is_enabled()
+        mode_override = await ctrl.get_mode_override()
+        p = await wake_arb.read_presence(redis, uid)
+        if isinstance(p, dict):
+            presence = p
+        queue_pending = len(await wake_arb.list_pending_items(redis, uid))
+    except Exception as exc:  # noqa: BLE001 - 诊断接口即使 Redis 故障也要能返回守护文件状态
+        redis_error = f"{type(exc).__name__}: {exc}"
+
+    raw: dict = {}
+    try:
+        from app.wake_cli import DEFAULT_STATE_FILE, _daemon_state, _read_state
+
+        raw = _read_state(DEFAULT_STATE_FILE) or {}
+        live = _daemon_state(enabled, raw or None)
+    except Exception:  # noqa: BLE001
+        raw = {}
+        live = {"state": "unknown", "label": "状态未知", "error": ""}
+
+    daemon = {
+        "state": live.get("state") if redis_error == "" else (raw.get("state") or "unknown"),
+        "state_label": live.get("label", ""),
+        "error": redis_error or live.get("error", ""),
+        "pid": raw.get("pid"),
+        "stage": raw.get("stage") or "passive_listening",
+        "wake_mode": raw.get("wake_mode") or cfg.wake_mode,
+        "require_vad": raw.get("require_vad", cfg.require_vad),
+        "fallback": raw.get("fallback") or fallback_status(),
+        "updated_at": raw.get("at"),
+        "mode_override": mode_override,
+    }
+    # 实时收音遥测：根据落盘时间戳现场计算已录时长、最长剩余秒数与静音收口剩余秒数
+    import time as _time
+
+    now_ts = _time.time()
+    raw_cap = raw.get("capture") if isinstance(raw.get("capture"), dict) else {}
+    max_s = float(raw_cap.get("max_s") or cfg.utterance_max_s or 12.0)
+    silence_s = float(raw_cap.get("silence_s") or cfg.utterance_silence_s or 0.9)
+    started_at = float(raw_cap.get("started_at") or 0.0)
+    last_change_at = float(raw_cap.get("last_change_at") or started_at or 0.0)
+    cap_active = bool(
+        raw_cap.get("active")
+        and daemon["state"] == "listening"
+        and started_at > 0
+        and (now_ts - started_at) < max_s + 5.0
+    )
+    capture: dict = {"active": False, "stage": raw.get("stage") or "passive_listening"}
+    if cap_active:
+        elapsed_s = max(0.0, now_ts - started_at)
+        partial_txt = str(raw_cap.get("partial_text") or "")
+        silence_left = (
+            round(max(0.0, silence_s - (now_ts - last_change_at)), 1) if partial_txt else None
+        )
+        capture = {
+            "active": True,
+            "stage": str(raw_cap.get("stage") or raw.get("stage") or "wake_confirmed"),
+            "started_at": started_at,
+            "elapsed_s": round(elapsed_s, 1),
+            "max_s": round(max_s, 1),
+            "remaining_s": round(max(0.0, max_s - elapsed_s), 1),
+            "silence_s": round(silence_s, 2),
+            "silence_remaining_s": silence_left,
+            "partial_text": partial_txt,
+            "in_speech": bool(raw_cap.get("in_speech")),
+            "server_now": now_ts,
+        }
+    daemon["capture"] = capture
+    effective_mode = (mode_override or cfg.wake_mode or "asr_fallback").strip().lower()
+    config_echo = {
+        "wake_mode": effective_mode,
+        "env_wake_mode": cfg.wake_mode,
+        "require_vad": cfg.require_vad,
+        "local_model": cfg.local_model,
+        "keywords": list(cfg.kws_keywords or ()),
+        "keywords_score": cfg.keywords_score,
+        "keywords_threshold": cfg.keywords_threshold,
+        "cooldown_s": cfg.cooldown_s,
+        "utterance_silence_s": cfg.utterance_silence_s,
+        "utterance_max_s": cfg.utterance_max_s,
+        "ack_delay_s": cfg.ack_delay_s,
+        "user_id_configured": bool(cfg.user_id or uid),
+    }
+    metrics = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else {}
+    return WakeHealthResponse(
+        enabled=bool(enabled),
+        state=str(daemon["state"]),
+        daemon=daemon,
+        presence=presence,
+        queue_pending=queue_pending,
+        config=config_echo,
+        metrics=metrics or {},
+        capture=capture,
+    )
+
+
+@router.post(
+    "/wake/mode",
+    response_model=WakeModeResponse,
+    summary="运行时切换唤醒模式（local_kws / asr_fallback / disabled）",
+)
+async def set_wake_mode(
+    payload: WakeModeRequest,
+    identity: JwtIdentity = Depends(require_jwt_user),
+) -> WakeModeResponse:
+    """写 Redis 覆盖键，守护监督循环每 2 秒读取并热切换，不必改 .env 或手动重启。"""
+    mode = (payload.mode or "").strip().lower()
+    if mode and mode not in ("local_kws", "asr_fallback", "disabled"):
+        raise ApiError(ErrorCode.PARAM_INVALID, "非法唤醒模式（可选 local_kws / asr_fallback / disabled）", http_status=400)
+    redis = _wake_redis()
+    try:
+        ctrl = WakeController(redis_client=redis)
+        await ctrl.set_mode_override(mode or None)
+        effective = mode or cfg_env_mode()
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.error("写入唤醒模式失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    return WakeModeResponse(ok=True, mode=effective, override=mode or None)
+
+
+def cfg_env_mode() -> str:
+    return str(getattr(settings, "verbot_wake_mode", "asr_fallback") or "asr_fallback").strip().lower()
 
 
 # ---------------------------------------------------------------------------

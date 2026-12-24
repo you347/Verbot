@@ -219,6 +219,161 @@ paths:
         '500':
           description: Redis 不可用（业务码 50001；不会伪装成「无新数据」）
 
+  /api/v1/voice/wake/pending:
+    get:
+      operationId: voiceWakePending
+      tags:
+        - voice
+      summary: 列出当前用户尚未消费（pending / claimed）的唤醒指令
+      description: 只返回 JWT 当前用户自己的待办指令（user_id 隔离）；已到达终态的条目不返回。
+      responses:
+        '200':
+          description: 当前未消费指令列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeQueueResponse'
+        '401':
+          description: 未认证（业务码 40101）
+
+  /api/v1/voice/wake/presence:
+    post:
+      operationId: voiceWakePresence
+      tags:
+        - voice
+      summary: 上报语音页在线/可见/监听心跳
+      description: |
+        写入 Redis `verbot:wake:presence:{user_id}`（TTL 12s），守护据此判断指令是否投递给
+        前端队列消费（页面开着 + 可见 + 唤醒监听开启），还是走无页面 Java 直接建任务兜底。
+        传 `wake_enabled` 时同步写守护常听开关 `verbot:wake:enabled`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakePresenceRequest'
+      responses:
+        '200':
+          description: 心跳已记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakePresenceResponse'
+        '401':
+          description: 未认证（业务码 40101）
+
+  /api/v1/voice/wake/claim:
+    post:
+      operationId: voiceWakeClaim
+      tags:
+        - voice
+      summary: 原子认领一条待消费唤醒指令（与 Java 兜底互斥）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakeClaimRequest'
+      responses:
+        '200':
+          description: 认领结果；claimed=false 表示已被兜底或其它客户端处理
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeClaimResponse'
+        '401':
+          description: 未认证（业务码 40101）
+
+  /api/v1/voice/wake/ack:
+    post:
+      operationId: voiceWakeAck
+      tags:
+        - voice
+      summary: 回执唤醒指令消费结果
+      description: |
+        前端预填输入框传 `state="prefilled"`；前端直接建单成功传 `task_id`（写 `executed`
+        并写 `verbot:wake:task:{user_id}:{request_id}` 与 Java 幂等互认）；处理失败传
+        `ok=false` 释放回 `pending` 交由守护立即触发 Java 兜底。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakeAckRequest'
+      responses:
+        '200':
+          description: 回执已处理
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeAckResponse'
+        '401':
+          description: 未认证（业务码 40101）
+
+  /api/v1/voice/wake/tts-playing:
+    post:
+      operationId: voiceWakeTtsPlaying
+      tags:
+        - voice
+      summary: 上报前端 TTS 播报状态（回声抑制）
+      description: 写入 Redis `verbot:wake:tts_playing:{user_id}`；守护在播报期间抑制唤醒，并用文本剪除混入指令的播报回声。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakeTtsPlayingRequest'
+      responses:
+        '200':
+          description: 状态已记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeTtsPlayingResponse'
+        '401':
+          description: 未认证（业务码 40101）
+
+  /api/v1/voice/wake/health:
+    get:
+      operationId: voiceWakeHealth
+      tags:
+        - voice
+      summary: 唤醒守护运行状态、阶段、配置与指标（设置页/诊断用）
+      responses:
+        '200':
+          description: 守护状态快照（Redis 异常时降级返回状态文件内容与错误说明）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeHealthResponse'
+        '401':
+          description: 未认证（业务码 40101）
+
+  /api/v1/voice/wake/mode:
+    post:
+      operationId: voiceWakeModeSet
+      tags:
+        - voice
+      summary: 运行时热切换唤醒模式（local_kws / asr_fallback / disabled）
+      description: 写 Redis `verbot:wake:mode` 覆盖键，守护监督循环 2 秒内自动停旧模式并按新模式重启监听；传空串清除覆盖回到 `.env` 的 `VERBOT_WAKE_MODE`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakeModeRequest'
+      responses:
+        '200':
+          description: 模式覆盖已写入
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeModeResponse'
+        '400':
+          description: 非法模式值（业务码 40001）
+        '401':
+          description: 未认证（业务码 40101）
+
 components:
   securitySchemes:
     bearerAuth:
@@ -374,3 +529,179 @@ components:
           type: integer
           format: int64
           description: 写入时间（Unix 秒），也是 since 的比较基准
+
+    WakeQueueItem:
+      type: object
+      required: [request_id, text]
+      properties:
+        request_id:
+          type: string
+          description: 指令唯一 ID（前端预填/自动提交与 Java 兜底共享的幂等键）
+        text:
+          type: string
+        matched:
+          type: string
+        at:
+          type: number
+          format: double
+        user_id:
+          type: integer
+        state:
+          type: string
+          description: pending / claimed / prefilled / executed / fallback
+        task_id:
+          type: integer
+          nullable: true
+
+    WakeQueueResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WakeQueueItem'
+        server_time:
+          type: number
+          format: double
+
+    WakePresenceRequest:
+      type: object
+      properties:
+        listening:
+          type: boolean
+          default: false
+        visible:
+          type: boolean
+          default: true
+        voice_page_open:
+          type: boolean
+          default: false
+        wake_autosubmit:
+          type: boolean
+          default: false
+        busy:
+          type: boolean
+          default: false
+        active_agent_id:
+          type: integer
+          nullable: true
+        workspace_path:
+          type: string
+          nullable: true
+        wake_enabled:
+          type: boolean
+          nullable: true
+
+    WakePresenceResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        server_time:
+          type: number
+          format: double
+        presence_ttl_s:
+          type: number
+          format: double
+
+    WakeClaimRequest:
+      type: object
+      required: [request_id]
+      properties:
+        request_id:
+          type: string
+
+    WakeClaimResponse:
+      type: object
+      properties:
+        claimed:
+          type: boolean
+        state:
+          type: string
+        task_id:
+          type: integer
+          nullable: true
+
+    WakeAckRequest:
+      type: object
+      required: [request_id]
+      properties:
+        ok:
+          type: boolean
+          default: true
+        request_id:
+          type: string
+        task_id:
+          type: integer
+          nullable: true
+        state:
+          type: string
+          nullable: true
+
+    WakeAckResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        state:
+          type: string
+
+    WakeTtsPlayingRequest:
+      type: object
+      required: [playing]
+      properties:
+        playing:
+          type: boolean
+        text:
+          type: string
+          nullable: true
+        duration_ms:
+          type: integer
+          nullable: true
+
+    WakeTtsPlayingResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+
+    WakeHealthResponse:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        state:
+          type: string
+        daemon:
+          type: object
+          additionalProperties: true
+        presence:
+          type: object
+          additionalProperties: true
+        queue_pending:
+          type: integer
+        config:
+          type: object
+          additionalProperties: true
+        metrics:
+          type: object
+          additionalProperties: true
+
+    WakeModeRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          description: local_kws / asr_fallback / disabled；空串清除覆盖
+
+    WakeModeResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        mode:
+          type: string
+        override:
+          type: string
+          nullable: true

@@ -23,6 +23,20 @@ public class WakeExecuteRequest {
 
     private String sessionId;
 
+    /**
+     * 可选幂等请求 ID：同一唤醒指令跨前端预填/自动提交与 Java 兜底共享同一个 {@code requestId}，
+     * 服务端据此保证至多建一个任务（为空时保持旧行为不校验幂等）。
+     */
+    private String requestId;
+
+    public String getRequestId() {
+        return requestId;
+    }
+
+    public void setRequestId(String requestId) {
+        this.requestId = requestId;
+    }
+
     public Long getUserId() {
         return userId;
     }

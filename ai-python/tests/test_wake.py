@@ -118,6 +118,84 @@ def test_handle_chunk_speaks_once_per_wake() -> None:
     assert [e["type"] for e in daemon.events] == ["wake", "reply"]
 
 
+def _replay_wake(monkeypatch, frames: list[tuple[float, str | None]]) -> list[dict]:
+    """按相对秒数重放 ASR 全文；只替换 wake 模块的时钟，不影响 asyncio。"""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.services import wake
+
+    session = _FullTextSession([text for _, text in frames])
+    daemon = WakeDaemon(
+        config=WakeConfig(confirm_hits=1),
+        controller=WakeController(redis_client=_FakeRedis()),
+        speak=lambda _: None,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    monkeypatch.setattr(daemon, "_deliver_fallback", AsyncMock())
+    # The streaming loop asks for monotonic time both before and after each
+    # audio chunk.  Drive the clock from the chunk currently being replayed,
+    # rather than indexing ``frames`` from ``session.pushed`` (which already
+    # points past the last frame after the final push).
+    replay_time = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: replay_time[0], time=time.time)
+    monkeypatch.setattr(wake, "time", clock)
+
+    class _ReplayQueue(queue.Queue):
+        def get_nowait(self):
+            frame_index = min(session.pushed, len(frames) - 1)
+            replay_time[0] = 100 + frames[frame_index][0]
+            if session.pushed == len(frames) - 1:
+                daemon._stop.set()  # 当前帧处理完毕后退出
+            return b"\x00\x00"
+
+    asyncio.run(daemon._listen_streaming(_ReplayQueue()))
+    return list(daemon.events)
+
+
+def test_wake_replay_timeout_consumes_only_old_wake(monkeypatch) -> None:
+    events = _replay_wake(monkeypatch, [
+        (0, "你好沃博特"), (1, None), (13, None), (14, None),
+        (15, "你好沃博特。你好沃博特列出任务"), (16, None),
+    ])
+    assert [e["type"] for e in events] == ["wake", "reply", "wake", "utterance"]
+    assert events[-1]["text"] == "列出任务"
+
+
+def test_wake_replay_inline_command_needs_no_reply_or_echo_filter(monkeypatch) -> None:
+    events = _replay_wake(monkeypatch, [
+        (0, "你好沃博特我在哪里"), (0.7, None), (1, None),
+    ])
+    assert [e["type"] for e in events] == ["wake", "utterance"]
+    assert events[-1]["text"] == "我在哪里"
+
+
+def test_wake_replay_echo_alone_keeps_window_open(monkeypatch) -> None:
+    events = _replay_wake(monkeypatch, [
+        (0, "你好沃博特"), (0.7, "你好沃博特。"),
+        (1, "你好沃博特。我在，请说。"), (2, None),
+        (3, "你好沃博特。我在，请说。列出任务"), (4, None),
+    ])
+    assert [e["type"] for e in events] == ["wake", "reply", "utterance"]
+    assert events[-1]["text"] == "列出任务"
+
+
+def test_wake_replay_accepts_corrected_repeat(monkeypatch) -> None:
+    events = _replay_wake(monkeypatch, [
+        (0, "你好沃博特列出列出任务"), (0.2, "你好沃博特列出任务"), (1.2, None),
+    ])
+    assert [e["type"] for e in events] == ["wake", "utterance"]
+    assert events[-1]["text"] == "列出任务"
+
+
+def test_wake_replay_preserves_unrevised_repetition(monkeypatch) -> None:
+    events = _replay_wake(monkeypatch, [(0, "你好沃博特2020年发生了什么"), (1, None)])
+    assert events[-1]["text"] == "2020年发生了什么"
+
+
 def test_handle_chunk_respects_cooldown() -> None:
     """同一句话反复命中时只应播报一次（cooldown 防抖）。"""
     spoken: list[str] = []

@@ -1,0 +1,228 @@
+{
+  "model_dir": "C:\\Users\\Lenovo\\Desktop\\Verbot\\.run\\kws-models\\sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
+  "note": "A 部分为模型官方 test_wavs（真关键词）；B 部分为 Windows SAPI 合成语音冒烟测试（非真人录音）。尚未采集真人 A–H 测试集与 0.5/1/2m 距离、麦克风实采延迟，不能用本报告替代真人验收指标。",
+  "A_official_model_wavs": {
+    "keywords": [
+      "官方 keywords.txt 9 词"
+    ],
+    "rows": [
+      {
+        "label": "zh_0",
+        "file": "zh_0.wav",
+        "hits": []
+      },
+      {
+        "label": "zh_1",
+        "file": "zh_1.wav",
+        "hits": []
+      },
+      {
+        "label": "zh_2",
+        "file": "zh_2.wav",
+        "hits": []
+      },
+      {
+        "label": "zh_3",
+        "file": "zh_3.wav",
+        "hits": [
+          {
+            "at_s": 2.25,
+            "keyword": "文森特卡索"
+          },
+          {
+            "at_s": 5.3,
+            "keyword": "法国"
+          }
+        ]
+      },
+      {
+        "label": "zh_4",
+        "file": "zh_4.wav",
+        "hits": [
+          {
+            "at_s": 1.65,
+            "keyword": "蒋友伯"
+          },
+          {
+            "at_s": 3.6,
+            "keyword": "女儿"
+          }
+        ]
+      },
+      {
+        "label": "zh_5",
+        "file": "zh_5.wav",
+        "hits": [
+          {
+            "at_s": 1.45,
+            "keyword": "周望军"
+          }
+        ]
+      },
+      {
+        "label": "zh_6",
+        "file": "zh_6.wav",
+        "hits": [
+          {
+            "at_s": 1.5,
+            "keyword": "朱丽楠"
+          }
+        ]
+      }
+    ],
+    "pure_decode_ms_per_clip": [
+      130.0,
+      116.0,
+      106.0,
+      185.4,
+      103.2,
+      102.8
+    ],
+    "pure_decode_median_ms_per_clip": 105.96,
+    "files_with_hit": 4,
+    "total_files": 7
+  },
+  "A2_english_speech_false_wake_check": {
+    "keywords": [
+      "你好沃博特"
+    ],
+    "rows": [
+      {
+        "label": "en_0",
+        "file": "en_0.wav",
+        "hits": []
+      },
+      {
+        "label": "en_1",
+        "file": "en_1.wav",
+        "hits": []
+      }
+    ],
+    "pure_decode_ms_per_clip": [
+      168.3,
+      395.4
+    ],
+    "pure_decode_median_ms_per_clip": 168.3,
+    "files_with_hit": 0,
+    "total_files": 2
+  },
+  "B_sapi_synthetic_custom_keyword": {
+    "keywords": [
+      "你好沃博特"
+    ],
+    "rows": [
+      {
+        "label": "neg1",
+        "file": "neg1.wav",
+        "hits": []
+      },
+      {
+        "label": "neg2",
+        "file": "neg2.wav",
+        "hits": []
+      },
+      {
+        "label": "neg3",
+        "file": "neg3.wav",
+        "hits": []
+      },
+      {
+        "label": "neg4",
+        "file": "neg4.wav",
+        "hits": []
+      },
+      {
+        "label": "neg5",
+        "file": "neg5.wav",
+        "hits": []
+      },
+      {
+        "label": "pos1",
+        "file": "pos1.wav",
+        "hits": [
+          {
+            "at_s": 1.9,
+            "keyword": "你好沃博特"
+          }
+        ]
+      },
+      {
+        "label": "pos2",
+        "file": "pos2.wav",
+        "hits": [
+          {
+            "at_s": 1.45,
+            "keyword": "你好沃博特"
+          }
+        ]
+      },
+      {
+        "label": "pos3",
+        "file": "pos3.wav",
+        "hits": [
+          {
+            "at_s": 2.0,
+            "keyword": "你好沃博特"
+          }
+        ]
+      },
+      {
+        "label": "pos4",
+        "file": "pos4.wav",
+        "hits": []
+      },
+      {
+        "label": "pos5",
+        "file": "pos5.wav",
+        "hits": []
+      },
+      {
+        "label": "pos_cmd",
+        "file": "pos_cmd.wav",
+        "hits": [
+          {
+            "at_s": 1.35,
+            "keyword": "你好沃博特"
+          }
+        ]
+      }
+    ],
+    "pure_decode_ms_per_clip": [
+      51.3,
+      48.3,
+      56.5,
+      40.3,
+      35.3,
+      54.4
+    ],
+    "pure_decode_median_ms_per_clip": 48.29,
+    "files_with_hit": 4,
+    "total_files": 11,
+    "main_keyword_eval": {
+      "target_pos_labels": [
+        "pos1",
+        "pos2",
+        "pos3",
+        "pos_cmd"
+      ],
+      "hit_pos_labels": [
+        "pos1",
+        "pos2",
+        "pos3",
+        "pos_cmd"
+      ],
+      "non_target_labels_for_primary_only": [
+        "neg1",
+        "neg2",
+        "neg3",
+        "neg4",
+        "neg5",
+        "pos4",
+        "pos5"
+      ],
+      "false_wake_labels": [],
+      "pos_hit_rate": 1.0,
+      "note": "pos4=嘿沃博特、pos5=沃博特 按报告要求不计入主唤醒词目标（变体未全开防误唤醒）；pos3=你好，沃伯特 验证同音字容忍。"
+    }
+  }
+}

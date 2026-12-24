@@ -15,7 +15,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { synthesizeSpeech } from '@/api/voice'
+import { reportWakeTtsPlaying, synthesizeSpeech } from '@/api/voice'
 import { useAuthStore } from '@/stores/auth'
 import { claim_tts_playback, tts_event_fingerprint } from '@/utils/ttsClaim'
 import type { TtsRequestEventData } from '@/ws/client'
@@ -322,6 +322,21 @@ export const useTtsStore = defineStore('tts', () => {
 
   // 设置真源变化（个人中心改开关/音量、登出清空 settings）时同步本地状态。
   // 本地正在回写时不接受回显：并发 PUT 响应顺序不保证，旧响应会把本地新值回滚。
+  // 全局 TTS 回声抑制：播报开始/结束时上报给 Python 守护（写 Redis tts_playing），
+  // 让本地 KWS / ASR 唤醒在扬声器播报期间不误触发。尽力而为、绝不打断播报。
+  let last_wake_tts_report: boolean | null = null
+  watch(playing, (is_playing) => {
+    if (last_wake_tts_report === is_playing) return
+    last_wake_tts_report = is_playing
+    void reportWakeTtsPlaying({
+      playing: is_playing,
+      text: is_playing ? current_text.value || null : null,
+      duration_ms: is_playing ? null : 0
+    }).catch(() => {
+      last_wake_tts_report = null
+    })
+  })
+
   watch(
     () => auth.settings,
     (next) => {

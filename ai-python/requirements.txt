@@ -37,6 +37,7 @@ openai                  # langchain-openai 的底层 SDK
 # ASR（qwen-audio-3.1-asr-flash-streaming）与 TTS（qwen-audio-3.1-tts-flash）
 # 均走 dashscope 原生 WebSocket 协议，必须用本 SDK，不能用 OpenAI 兼容客户端。
 dashscope
+pypinyin                 # 本地 KWS（sherpa-onnx ppinyin 模型）中文关键词拼音 token 编码；sherpa-onnx 本体独立 vendor 到 .run/kws-vendor，不进主依赖（D96）
 # Qwen tokenizer 计量：词表随仓库 app/context/assets/qwen.tiktoken 离线分发，tiktoken 负责 BPE 编码
 # faster-whisper 已移除：D40 本地 ASR 改为 SenseVoice-Small 独立 HTTP 服务（见 G0-7）
 

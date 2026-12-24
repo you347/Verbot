@@ -27,11 +27,18 @@ import re
 import threading
 import time
 import unicodedata
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from app.core.config import settings
+from app.services import wake_arbitration as arb
+from app.services.wake_detectors import (
+    DEFAULT_KWS_KEYWORDS,
+    WakeEvent,
+    build_local_kws_detector,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +52,7 @@ DEFAULT_VARIANTS: tuple[str, ...] = (
 
 #: 控制开关与最近一次唤醒结果的 Redis 键。
 ENABLED_KEY = "verbot:wake:enabled"
+MODE_KEY = "verbot:wake:mode"
 LAST_KEY = "verbot:wake:last"
 
 #: 契约 B：页面没打开时把指令交给 Java 建任务的内部端点（X-Internal-Key 通道）。
@@ -245,6 +253,16 @@ def _cut_index(text: str, normalized_count: int) -> int:
     return len(text)
 
 
+def _removed_repeat(previous: str, current: str, shared: int) -> bool:
+    """仅当 ASR 新稿恰好删去紧邻的重复片段，才接受这种缩短。"""
+    size = len(previous) - len(current)
+    return (
+        2 <= size <= shared
+        and previous[shared - size : shared] == previous[shared : shared + size]
+        and previous[shared + size :] == current[shared:]
+    )
+
+
 def strip_wake(text: str, variants: Sequence[str] = DEFAULT_VARIANTS) -> str:
     """剪掉唤醒词，返回真正的指令文本。
 
@@ -255,6 +273,107 @@ def strip_wake(text: str, variants: Sequence[str] = DEFAULT_VARIANTS) -> str:
     if not matched or cut <= 0:
         return text
     return text[_cut_index(text, cut) :].lstrip(_LEAD_PUNCT)
+
+
+_WAKE_FILLER_CHARS = frozenset("嗯啊呃哦唉呢吧呀那个这")
+
+
+def _locate_wake_normalized(normalized: str, variants: Sequence[str]) -> Optional[tuple[str, int, int]]:
+    """在归一化文本里定位唤醒词 ``(变体, start_idx, end_idx)``（规则与 ``find_wake_span`` 一致）。"""
+    if not normalized:
+        return None
+    for variant in variants:
+        key = normalize_text(variant)
+        if not key:
+            continue
+        index = normalized.find(key)
+        if index >= 0:
+            return variant, index, index + len(key)
+    if len(normalized) >= 3:
+        for variant in variants:
+            key = normalize_text(variant)
+            if key and key.startswith(normalized):
+                return variant, 0, len(normalized)
+    core = normalize_text(CORE_KEYWORD)
+    for greeting in GREETINGS:
+        head = normalize_text(greeting)
+        index = normalized.find(head)
+        if index < 0:
+            continue
+        start = index + len(head)
+        if _core_like(normalized[start : start + len(core)]):
+            return f"{greeting}{CORE_KEYWORD}", index, start + len(core)
+    if len(normalized) <= 8:
+        for index in range(len(normalized) - len(core) + 1):
+            if _core_like(normalized[index : index + len(core)]):
+                return CORE_KEYWORD, index, index + len(core)
+    return None
+
+
+def _match_passive_wake(
+    seg: str, variants: Sequence[str]
+) -> tuple[Optional[str], int, int]:
+    """收口守卫期内的保守唤醒匹配：要求唤醒词出现在增量开头（前面只允许少量语气词）。
+
+    用来挡住「已消费句子上游重定稿后残留的尾巴」（如 ``列表，沃博特。``）再次触发唤醒。
+    返回 ``(变体, 归一化起点, 原文切点下标)``。
+    """
+    norm = normalize_text(seg)
+    hit = _locate_wake_normalized(norm, variants)
+    if hit is None:
+        return None, 0, 0
+    matched, start_idx, end_idx = hit
+    prefix = norm[:start_idx]
+    if len(prefix) > 3 or any(ch not in _WAKE_FILLER_CHARS for ch in prefix):
+        return None, 0, 0
+    return matched, start_idx, _cut_index(seg, end_idx)
+
+
+def _slice_after_prefix(full_text: str, prefix: str) -> str:
+    """从全文 ``full_text`` 中切掉 ``prefix``（支持标点差异的归一化对齐）之后的原文。"""
+    if not prefix:
+        return full_text
+    if full_text.startswith(prefix):
+        return full_text[len(prefix) :]
+    np = normalize_text(prefix)
+    nf = normalize_text(full_text)
+    if np and nf.startswith(np):
+        return full_text[_cut_index(full_text, len(np)) :]
+    return full_text
+
+
+def _strip_leading_wake_words(text: str, variants: Sequence[str]) -> str:
+    """连续剪掉开头残留的唤醒词（覆盖 ASR 重发把唤醒词拼进同一句的情况）。"""
+    out = (text or "").strip()
+    for _ in range(4):
+        if not out:
+            return ""
+        nxt = strip_wake(out, variants).strip()
+        if nxt == out:
+            return out
+        out = nxt
+    return out
+
+
+def _merge_fragment(prev_raw: str, frag: str) -> str:
+    """纯增量（``current_text()`` 为空）模式下合并相邻片段。
+
+    与上一段高度同源（上游重发/演进同一句话）时替换，否则拼接；定稿回缩造成的长度
+    缩短由外层 ``collected`` 高水位保护，不会丢指令。
+    """
+    if not prev_raw:
+        return frag
+    if not frag:
+        return prev_raw
+    np, nf = normalize_text(prev_raw), normalize_text(frag)
+    if not nf:
+        return prev_raw
+    shared = _common_prefix_len(np, nf)
+    if np and nf.startswith(np):
+        return frag
+    if shared >= 2 and shared >= max(len(np), len(nf)) // 2:
+        return frag
+    return prev_raw + frag
 
 
 #: 回声片段与应答文本的最低相似度。低于它宁可不剪（宁可多留几个字，
@@ -338,6 +457,24 @@ class WakeConfig:
     ack_delay_s: float = 0.6
     reply_text: str = "我在，请说"
     variants: tuple[str, ...] = DEFAULT_VARIANTS
+    #: 唤醒模式：``asr_fallback``（流式 ASR + 关键词，兼容回退）/ ``local_kws``（本地 KWS）/ ``disabled``
+    wake_mode: str = "asr_fallback"
+    #: 本地 KWS 模型目录（或父目录自动下钻）；空则用仓库 ``.run/kws-models``
+    local_model: str = ""
+    #: 本地 KWS 关键词（逗号分隔配置）；默认收敛为主唤醒词「你好沃博特」
+    kws_keywords: tuple[str, ...] = ("你好沃博特",)
+    keywords_score: float = 1.5
+    keywords_threshold: float = 0.25
+    kws_vendor: str = ""
+    #: S0 全局入口本地 VAD 门控（local_kws 模式下静音不送检测器）
+    require_vad: bool = True
+    preroll_ms: int = 250
+    postroll_ms: int = 320
+    #: 前端指令认领超时（超时未认领或认领后迟迟未 ack 则回 Java 兜底）
+    ui_claim_timeout_s: float = 5.0
+    ui_ack_timeout_s: float = 20.0
+    #: 归属用户 ID（用于无 presence 时的 tts_playing 回声键查询与 Java 兜底）
+    user_id: int = 0
 
     @classmethod
     def from_env(cls) -> "WakeConfig":
@@ -358,6 +495,27 @@ class WakeConfig:
             utterance_max_s=_f("VERBOT_WAKE_MAX_UTTERANCE", 12.0),
             ack_delay_s=_f("VERBOT_WAKE_ACK_DELAY", 0.6),
             reply_text=os.getenv("VERBOT_WAKE_REPLY", "我在，请说"),
+            wake_mode=(os.getenv("VERBOT_WAKE_MODE") or getattr(settings, "verbot_wake_mode", "asr_fallback") or "asr_fallback").strip().lower(),
+            local_model=(os.getenv("VERBOT_WAKE_LOCAL_MODEL") or getattr(settings, "verbot_wake_local_model", "") or "").strip(),
+            kws_keywords=tuple(
+                k.strip()
+                for k in os.getenv("VERBOT_WAKE_KWS_KEYWORDS", "你好沃博特").split(",")
+                if k.strip()
+            )
+            or ("你好沃博特",),
+            keywords_score=_f("VERBOT_WAKE_KWS_SCORE", 1.5),
+            keywords_threshold=_f("VERBOT_WAKE_KWS_THRESHOLD", 0.25),
+            kws_vendor=(os.getenv("VERBOT_WAKE_KWS_VENDOR") or getattr(settings, "verbot_wake_kws_vendor", "") or "").strip(),
+            require_vad=(os.getenv("VERBOT_WAKE_REQUIRE_VAD", "true").strip().lower() not in ("0", "false", "no", "off")),
+            preroll_ms=_i("VERBOT_WAKE_PREROLL_MS", 250),
+            postroll_ms=_i("VERBOT_WAKE_POSTROLL_MS", 320),
+            ui_claim_timeout_s=_f("VERBOT_WAKE_UI_CLAIM_TIMEOUT", 5.0),
+            ui_ack_timeout_s=_f("VERBOT_WAKE_UI_ACK_TIMEOUT", 20.0),
+            user_id=int(
+                os.getenv("VERBOT_WAKE_USER_ID")
+                or getattr(settings, "verbot_wake_user_id", 0)
+                or 0
+            ),
         )
 
 
@@ -403,14 +561,39 @@ class WakeController:
     async def set_enabled(self, enabled: bool) -> None:
         await self._client().set(ENABLED_KEY, "1" if enabled else "0")
 
-    async def publish_utterance(self, text: str, *, matched: str) -> None:
+    async def get_mode_override(self) -> Optional[str]:
+        """读取 Redis 运行时模式覆盖（未设置 / 空串 → None，用环境变量配置）。"""
+        try:
+            raw = await self._client().get(MODE_KEY)
+        except Exception:  # noqa: BLE001 - 覆盖键读取失败退回 env 模式
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        val = str(raw or "").strip().lower()
+        return val if val in ("local_kws", "asr_fallback", "disabled") else None
+
+    async def set_mode_override(self, mode: Optional[str]) -> None:
+        val = (mode or "").strip().lower()
+        client = self._client()
+        if not val:
+            if hasattr(client, "delete"):
+                await client.delete(MODE_KEY)
+            else:
+                await client.set(MODE_KEY, "")
+            return
+        if val not in ("local_kws", "asr_fallback", "disabled"):
+            raise ValueError(f"非法唤醒模式：{mode!r}")
+        await client.set(MODE_KEY, val)
+
+    async def publish_utterance(self, text: str, *, matched: str, user_id: Optional[int] = None) -> None:
+        owner = int(user_id if user_id is not None else (getattr(settings, "verbot_wake_user_id", 0) or 0))
         payload = json.dumps(
             {
                 "text": text,
                 "matched": matched,
                 "at": int(time.time()),
                 # 安全修复 #5：携带归属用户，/voice/wake/last 只允许该用户取走
-                "user_id": int(getattr(settings, "verbot_wake_user_id", 0) or 0),
+                "user_id": owner,
             },
             ensure_ascii=False,
         )
@@ -530,7 +713,15 @@ class WakeFallbackClient:
             body["workspace_path"] = self._workspace_path
         return body
 
-    async def deliver(self, text: str, *, at: Optional[int] = None) -> bool:
+    async def deliver(
+        self,
+        text: str,
+        *,
+        at: Optional[int] = None,
+        request_id: Optional[str] = None,
+        workspace_path: Optional[str] = None,
+        agent_id: Optional[int] = None,
+    ) -> bool:
         """发一次契约 B 请求；成功返回 ``True``，任何失败返回 ``False``（不抛异常）。
 
         只发契约里声明的字段：Java 侧 ``fail-on-unknown-properties`` 虽然关着，
@@ -538,6 +729,12 @@ class WakeFallbackClient:
         """
         sent_at = int(at if at is not None else time.time())
         body = self.build_body(text)
+        if workspace_path and workspace_path.strip():
+            body["workspace_path"] = workspace_path.strip()
+        if agent_id is not None and int(agent_id) > 0:
+            body["agent_id"] = int(agent_id)
+        if request_id and request_id.strip():
+            body["request_id"] = request_id.strip()
 
         try:
             internal_key = settings.require_internal_task_key()
@@ -622,6 +819,40 @@ def build_wake_fallback() -> tuple[Optional[WakeFallbackClient], str]:
     )
 
 
+async def enqueue_command(
+    redis_client: Any,
+    user_id: int,
+    text: str,
+    *,
+    context: Optional[dict[str, Any]] = None,
+    matched: str = "wake",
+    request_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """模块级入口：写入 ``verbot:wake:queue:{user_id}``（方便路由与测试统一调用/替换）。"""
+    return await arb.enqueue_command(
+        redis_client, user_id, text, matched=matched, request_id=request_id, extra=context
+    )
+
+
+async def resolve_wake_user_id(redis_client: Any, preferred: int = 0) -> int:
+    """解析当前监听用户 ID：显式值 / 配置 ``VERBOT_WAKE_USER_ID`` 优先，否则找在线前端 presence。"""
+    uid = int(preferred or getattr(settings, "verbot_wake_user_id", 0) or 0)
+    if uid > 0 or redis_client is None:
+        return uid
+    try:
+        keys = await redis_client.keys("verbot:wake:presence:*")
+    except Exception:  # noqa: BLE001 - FakeRedis 可能没有 keys
+        return 0
+    for raw_key in keys or []:
+        key = raw_key.decode("utf-8") if isinstance(raw_key, bytes) else str(raw_key)
+        suffix = key.rsplit(":", 1)[-1]
+        if suffix.isdigit():
+            p = await arb.read_presence(redis_client, int(suffix))
+            if p is not None:
+                return int(suffix)
+    return 0
+
+
 @dataclass
 class WakeDaemon:
     """后台监听进程的主体。
@@ -654,35 +885,138 @@ class WakeDaemon:
     _last_wake_at: float = 0.0
     #: 连续命中计数（达到 ``config.confirm_hits`` 才真正唤醒）
     _confirm_count: int = 0
+    #: 收音/唤醒窗口实时遥测（落盘到 wake.state.json，供前端动画与倒计时）
+    capture_info: dict[str, Any] = field(default_factory=dict)
     #: 麦克风状态：unknown / listening / busy / error / stopped（status 三态用）
     mic_state: str = "unknown"
     mic_error: str = ""
     #: 状态落盘路径（``wake_cli run --state-file`` 传入；为空则只记在内存）
     state_file: Optional[str] = None
+    #: 可注入本地 KWS 检测器（单测桩）；为空且 wake_mode=local_kws 时按配置构造
+    kws_detector: Any = None
+    #: 可注入本地 VAD 流（单测桩）；``None`` 时按 ``require_vad`` 自动装配
+    vad_stream: Any = None
+    #: S0~S3 阶段：passive_listening / wake_confirmed / command_capture / execute
+    stage: str = "passive_listening"
+    #: 唤醒链路可观测指标（计数器 + 延迟样本）
+    metrics: dict[str, Any] = field(
+        default_factory=lambda: {
+            "vad_started": 0,
+            "vad_ended": 0,
+            "kws_detected": 0,
+            "asr_fallback_used": 0,
+            "false_wake": 0,
+            "missed_wake": 0,
+            "echo_filtered": 0,
+            "utterance_truncated": 0,
+            "wake_latency_ms_samples": 0,
+            "command_latency_ms_samples": 0,
+            "ui_queue_dispatched": 0,
+            "java_fallback_delivered": 0,
+        }
+    )
+    _wake_latencies_ms: list[float] = field(default_factory=list, repr=False)
+    _cmd_latencies_ms: list[float] = field(default_factory=list, repr=False)
+    _wake_started_monotonic: float = 0.0
+    _last_state_persist: float = 0.0
+    _ui_fallback_tasks: set[Any] = field(default_factory=set, repr=False)
 
     # -- 状态落盘 ------------------------------------------------------------
 
     def _set_mic_state(self, state: str, error: str = "") -> None:
-        """更新麦克风状态；有变化才写盘，避免 ``_supervise`` 每 2 秒刷一次。"""
-        if self.mic_state == state and self.mic_error == error:
-            return
+        """更新麦克风状态；状态变化立即写盘。"""
+        changed = self.mic_state != state or self.mic_error != error
         self.mic_state = state
         self.mic_error = error
+        if changed:
+            self._persist_state(force=True)
+
+    def _update_capture(
+        self,
+        stage: str,
+        *,
+        partial_text: str = "",
+        started_mono: Optional[float] = None,
+        last_change_mono: Optional[float] = None,
+        in_speech: bool = False,
+    ) -> None:
+        """更新 S0~S3 阶段与收音遥测（阶段切换立即落盘，文本刷新走 0.5s 节流）。"""
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        stage_changed = self.stage != stage or bool(self.capture_info.get("active")) != (
+            stage != "passive_listening"
+        )
+        self.stage = stage
+        if stage == "passive_listening":
+            self.capture_info = {
+                "active": False,
+                "stage": stage,
+                "partial_text": "",
+                "in_speech": False,
+                "updated_at": now_wall,
+            }
+            self._persist_state(force=True)
+            return
+        started_at = (
+            now_wall
+            if started_mono is not None or not self.capture_info.get("started_at")
+            else float(self.capture_info["started_at"])
+        )
+        last_change_at = (
+            now_wall - max(0.0, now_mono - last_change_mono)
+            if last_change_mono is not None
+            else float(self.capture_info.get("last_change_at") or started_at)
+        )
+        self.capture_info = {
+            "active": True,
+            "stage": stage,
+            "started_at": started_at,
+            "max_s": float(self.config.utterance_max_s),
+            "silence_s": float(self.config.utterance_silence_s),
+            "last_change_at": last_change_at,
+            "partial_text": partial_text,
+            "in_speech": bool(in_speech),
+            "updated_at": now_wall,
+        }
+        self._persist_state(force=stage_changed or started_mono is not None)
+
+    def _persist_state(
+        self,
+        *,
+        force: bool = False,
+        state: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        """把运行态（含 wake_mode / stage / 指标）落盘，供 ``wake_cli status`` 与 ``/wake/health`` 读取。
+
+        节流：非强制写入最多每 0.5 秒一次，保证前端收音动画跟手又避免音频帧级高频 IO。
+        """
         if not self.state_file:
             return
+        now = time.time()
+        if not force and now - self._last_state_persist < 0.5:
+            return
+        self._last_state_persist = now
+        cur_state = state if state is not None else self.mic_state
+        cur_error = error if error is not None else self.mic_error
         try:
             path = Path(self.state_file)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
                 json.dumps(
                     {
-                        "state": state,
-                        "error": error,
+                        "state": cur_state,
+                        "error": cur_error,
                         "pid": os.getpid(),
                         "at": int(time.time()),
                         # 兜底配置只有本进程真实知道（环境变量是 start 时注入的），
                         # 落盘后 `wake_cli status` 才不会因为另开一个 shell 就误报 disabled。
                         "fallback": fallback_status(),
+                        "wake_mode": self.config.wake_mode,
+                        "stage": self.stage,
+                        "capture": self.capture_info or {"active": False, "stage": self.stage},
+                        "require_vad": self.config.require_vad,
+                        "metrics": self.metrics_snapshot(),
                     },
                     ensure_ascii=False,
                 ),
@@ -690,6 +1024,55 @@ class WakeDaemon:
             )
         except OSError:
             logger.debug("写唤醒状态文件失败", exc_info=True)
+
+    @staticmethod
+    def _percentile(values: list[float], pct: float) -> Optional[float]:
+        if not values:
+            return None
+        ordered = sorted(values)
+        idx = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
+        return round(ordered[idx], 1)
+
+    def metrics_snapshot(self) -> dict[str, Any]:
+        out = dict(self.metrics)
+        out["wake_latency_p50_ms"] = self._percentile(self._wake_latencies_ms, 50)
+        out["wake_latency_p95_ms"] = self._percentile(self._wake_latencies_ms, 95)
+        out["command_latency_p50_ms"] = self._percentile(self._cmd_latencies_ms, 50)
+        out["stage"] = self.stage
+        out["wake_mode"] = self.config.wake_mode
+        return out
+
+    def _metric(self, key: str, delta: int = 1) -> None:
+        self.metrics[key] = int(self.metrics.get(key, 0)) + delta
+        logger.info("wake_metric %s=%s", key, self.metrics[key])
+        self._persist_state(force=False)
+
+    async def _browser_tts_playing(self) -> bool:
+        """查询前端浏览器 TTS 播报状态（0.25s 缓存；异常时返回 False 不阻塞唤醒）。
+
+        由 ``POST /api/v1/voice/wake/tts-playing`` 写入 Redis ``verbot:wake:tts_playing:{user_id}``。
+        同时缓存最近播报文本到 ``self._last_tts_text``，供指令收口时剪除回声尾部。
+        """
+        now = time.monotonic()
+        cache_until = getattr(self, "_tts_cache_until", 0.0)
+        if now < cache_until:
+            return bool(getattr(self, "_tts_cache_playing", False))
+        self._tts_cache_until = now + 0.25
+        playing = False
+        text = ""
+        try:
+            controller = self.controller or WakeController()
+            redis_client = controller._client()
+            uid = await resolve_wake_user_id(redis_client, int(self.config.user_id or 0))
+            if uid > 0 and redis_client is not None:
+                info = await arb.read_tts_playing(redis_client, uid)
+                playing = bool(info.get("playing"))
+                text = str(info.get("text") or "") if playing else ""
+        except Exception:  # noqa: BLE001
+            playing = False
+        self._tts_cache_playing = playing
+        self._last_tts_text = text
+        return playing
 
     # -- 生命周期 ------------------------------------------------------------
 
@@ -746,8 +1129,22 @@ class WakeDaemon:
         if audio is None:
             self._set_mic_state("error", "音频来源返回空")
             return
+        mode = (self.config.wake_mode or "asr_fallback").strip().lower()
+        if mode not in ("local_kws", "asr_fallback", "disabled"):
+            logger.warning("未知 VERBOT_WAKE_MODE=%r，回退到 asr_fallback", mode)
+            mode = "asr_fallback"
+            self.config.wake_mode = mode
+        if mode == "disabled":
+            logger.warning("唤醒模式为 disabled，不监听麦克风")
+            self._set_mic_state("stopped", "wake_mode=disabled")
+            return
         self._set_mic_state("listening")
+        self.stage = "passive_listening"
+        self._persist_state(force=True)
         logger.info("唤醒守护已启动（唤醒词：%s）", " / ".join(self.config.variants))
+        if mode == "local_kws":
+            asyncio.run(self._listen_local_kws(audio))
+            return
         if self.asr_session_factory is not None:
             asyncio.run(self._listen_streaming(audio))
             return
@@ -759,60 +1156,73 @@ class WakeDaemon:
             self.handle_chunk(chunk)
 
     async def _listen_streaming(self, audio: queue.Queue) -> None:
-        """生产链路：流式 ASR 边收边判唤醒，唤醒后收一句用户话并发布。
+        """ASR 关键词唤醒（兼容通道）：常听增量判唤醒 → 收一句指令 → 消费锚点推进。
 
-        状态机（只用真实读数，不猜）：
-          1. 常听：每个 partial 过 ``match_wake``；
-          2. 命中 → 播报 → 记住此刻的全文当基线 → 进入收话窗口；
-          3. 窗口内文本停止增长 ``utterance_silence_s`` 或超 ``utterance_max_s`` → 收口；
-          4. 收口后把「全文 − 基线」写进 Redis（``verbot:wake:last``），回到常听。
-
-        三条实测约束（2026-10-28 用合成语音 + 真麦克风跑出来的，别改回去）：
-          - 唤醒时**不要** ``commit()``：commit 会让上游把同一句从头重发，
-            ``current_text()`` 于是拼出「你好沃博特你好沃博特列出…」这种重复文本；
-            用基线相减就不需要打断上游；
-          - 必须读 ``current_text()`` 而不是只看 ``push_audio_chunk`` 的返回值：
-            上游定稿后返回值只有 ``_partial``（为空），终稿文本只存在于全文里；
-          - 同一句在 ``cooldown_s`` 之后仍继续出字（上游延迟出字），只靠 cooldown
-            会二次唤醒，所以用 ``woken_prefix`` 记住「已经为哪一句唤醒过」；
-            ``woken_prefix`` 必须比**增量**（``anchor`` 之后的部分）而不是全文——
-            同一个 ASR 会话的全文只累加不清空，拿全文比较等于永不放行；
-            收口时还要清零，否则「一个会话只能唤醒一次」（真机实测：连续唤醒第二句
-            之后整份日志只剩心跳）；
-          - ``current_text()`` 会**回缩**：上游定稿时会用改写后的短句替换 partial
-            （实测 ``'你好，沃伯特列出任'`` → 定稿 ``'你好，沃伯特。'``，指令尾部
-            「任务列表」整段消失）。直接拿当前文本当指令就会「命中唤醒但 0 次建任务」，
-            所以增量文本必须取「见过的最高水位」而不能被短终稿覆盖；
-          - 唤醒后**不能丢帧**：应答播报必须异步（``speak_reply`` 起线程），主循环
-            继续消费麦克风。此前同步播报 4 秒 + ``_drain()`` 把用户紧跟唤醒词说的
-            指令整段丢掉（实测只剩「表」）。代价是应答回声会进 ASR，收口时用
-            ``strip_reply_echo`` 剪掉。
+        相比旧版的关键修正（真机「第一次能唤醒、第二次唤不醒」根因修复）：
+          1. 锚点用「归一化前缀对齐」推进：上游重定稿插标点/换同音字后仍能切出增量，
+             但「同一短前缀再次命中（covered_ratio>=0.8）」不再把用户新说的唤醒词
+             整段当成旧句重定稿吞掉（新句与已消费前缀的公共前缀占比不足 0.8 即视为新句）；
+          2. 确认计数带 1.2s 衰减窗：流式 partial 抖动（同音错字来回跳）不再一帧清零，
+             首帧命中后若文本稳定最多 0.65s 也会完成确认；
+          3. 已消费锚点之后只把「增量 seg」送判唤醒，刚收口后 2.5s 守卫期内要求唤醒词
+             在增量开头（防止重定稿残留尾巴里的「沃博特」把整段旧话重放成新任务）；
+          4. 非唤醒的环境闲聊在静默 1.5s 后并入已消费基线，避免前缀越来越长挡住唤醒词；
+          5. 全程输出 ``capture`` 收音遥测（开始时刻 / 最长秒数 / 静音阈值 / 实时 partial），
+             供前端显示「什么时候开始录制、还要录多久」的动画与倒计时。
         """
         controller = self.controller or WakeController()
         session = self.asr_session_factory()
         await session.open()
+
         awaiting_until = 0.0
         last_change_at = 0.0
         collected = ""
-        #: 已被消费的全文前缀（唤醒前的内容 + 已发布的指令）。必须用它把「新增文本」
-        #: 切出来：同一个 ASR 会话里 ``current_text()`` 会一直累加，不切的话旧话
-        #: 会被当成新指令重新处理（实测会攒出「列出列出任务列表。…你好，沃伯特」）。
-        anchor = ""
-        full_text = ""
-        #: 当前锚点之后「见过的最高水位」原文。上游定稿会用更短的改写句覆盖
-        #: partial（实测丢掉了整段「任务列表」），只用当前文本会把指令吃掉。
-        fresh_best = ""
-        #: 已经为哪一句唤醒过（归一化文本）。同一句继续增长时不再重复唤醒。
-        woken_prefix = ""
-        #: 待播报的应答时刻与「唤醒时的全文」。用户在这段时间里继续说 → 跳过播报。
+        #: 累积全文坐标系下「已被消费的前缀原文」
+        committed_text = ""
+        #: 窗口内基于「唤醒前历史前缀」切出的原始片段（增量模式用 win_raw 累积）
+        win_base = ""
+        win_raw = ""
+        last_seen_full = ""
+        last_passive_change = 0.0
+        #: 确认计数与衰减（1.2s 内没有任何命中才清零）
+        first_hit_at = 0.0
+        last_hit_at = 0.0
+        last_hit_seg = ""
         pending_ack_at = 0.0
-        pending_ack_basis = ""
+        ack_sent = False
+        recent_close_until = 0.0
 
-        #: 心跳：没有它就无法区分「麦克风没数据」和「识别没出字」
         heard_chunks = 0
         heard_peak = 0.0
         next_report = time.monotonic() + 10.0
+        last_capture_push = 0.0
+        full_mode = False
 
+        def _slice_seg(full_text: str, comm: str) -> tuple[str, str]:
+            """返回 ``(未消费增量 seg, 新基线 comm)``。"""
+            if not comm:
+                return full_text, ""
+            if full_text.startswith(comm):
+                return full_text[len(comm) :], comm
+            n_full = normalize_text(full_text)
+            n_comm = normalize_text(comm)
+            if n_comm and n_full.startswith(n_comm):
+                return full_text[_cut_index(full_text, len(n_comm)) :], comm
+            if n_full and n_comm.startswith(n_full):
+                # 上游定稿回缩成已消费句子的前缀：仍属已消费内容，不重放
+                return "", full_text
+            shared = _common_prefix_len(n_full, n_comm)
+            # 只有「极短前缀巧合 + 新内容」不能算旧句重定稿：公共前缀至少覆盖旧串 80%
+            # 且覆盖长度 >= 6 字才认为是同一句的重新定稿，否则一律视为用户换了新的一句。
+            if (
+                _covered_ratio(n_comm, n_full) >= 0.85
+                and len(n_full) >= int(len(n_comm) * 0.6)
+                and shared >= max(6, int(len(n_comm) * 0.8))
+            ):
+                return "", full_text
+            return full_text, ""
+
+        self._update_capture("passive_listening")
         try:
             while not self._stop.is_set():
                 try:
@@ -830,134 +1240,371 @@ class WakeDaemon:
                     heard_chunks = 0
                     heard_peak = 0.0
                     next_report = now + 10.0
+
+                new_text_arrived = False
+                cur_full_mode = full_mode
+                seg = ""
+                frag = ""
                 if chunk is not None:
                     heard_chunks += 1
                     heard_peak = max(heard_peak, _chunk_rms(chunk))
                     partial = await session.push_audio_chunk(chunk)
-                    # 上游定稿后 ``push_audio_chunk`` 只返回 ``_partial``，终稿文本只在
-                    # ``current_text()`` 里，所以这里必须读全文，否则会漏掉整句。
-                    full = (session.current_text() or partial or "").strip()
-                    if full:
-                        full_text = full
-                        # 上游改写导致锚点不再是前缀
-                        if anchor and not full.startswith(anchor):
-                            if awaiting_until:
-                                # 收话中：旧的切分失效，但不能吞掉用户正在说的内容
-                                anchor = ""
-                            elif (
-                                _covered_ratio(
-                                    normalize_text(anchor), normalize_text(full)
-                                )
-                                >= 0.8
-                            ):
-                                # 已收口：上游把同一段已消费文本重新定稿（插标点、换同音
-                                # 字），整段仍在 → 把当前全文整体视为已消费。退回全量会把
-                                # 已经消费过的唤醒词和指令再放一遍——真机实测在一次
-                                # 成功建单后 3 秒内又建了一条 115 字的垃圾任务。
-                                anchor = full
-                            else:
-                                # 与已消费内容基本无关 → 用户换了新的一句，锚点清零放行
-                                anchor = ""
-                            fresh_best = ""
-                        # 增量原文（未剪唤醒词）：判唤醒必须用它，剪过就匹配不到了
-                        fresh = (
-                            full[len(anchor) :].lstrip(_LEAD_PUNCT) if anchor else full
-                        )
-                        # 上游换了新句（增量不再以已唤醒的那一句开头）→ 允许再次唤醒。
-                        # 必须比「增量」而不是「全量」：流式 ASR 的全文只累加不清空，
-                        # 拿全量比较永远以历史唤醒词开头，等于永不放行。
-                        fresh_norm = normalize_text(fresh)
-                        if woken_prefix and not fresh_norm.startswith(woken_prefix):
-                            woken_prefix = ""
-                        # 水位只升不降：定稿变短说明上游改写了同一句，但已经说出口的
-                        # 指令不能因此消失（见 docstring 最后一条约束）。前缀无关则是
-                        # 用户换了新一句，水位必须重新起算，否则旧指令会盖掉新指令。
-                        shared = _common_prefix_len(fresh, fresh_best)
-                        if shared >= max(3, len(fresh) // 2):
-                            if len(fresh) > len(fresh_best):
-                                fresh_best = fresh
-                            else:
-                                fresh = fresh_best
+                    cur_text = (session.current_text() or "").strip()
+                    if cur_text:
+                        full_mode = True
+                        cur_full_mode = True
+                        full = cur_text
+                        if full != last_seen_full:
+                            new_text_arrived = True
+                            last_seen_full = full
+                        if not awaiting_until:
+                            seg, committed_text = _slice_seg(full, committed_text)
                         else:
-                            fresh_best = fresh
-                        command = strip_wake(fresh, self.config.variants)
-                        if awaiting_until:
-                            if command != collected:
-                                collected = command
-                                last_change_at = now
-                        elif not woken_prefix and now - self._last_wake_at >= self.config.cooldown_s:
-                            matched = match_wake(fresh, self.config.variants)
-                            if not matched:
-                                # 必须「连续」命中：中间夹一句无关话就清零，
-                                # 否则一句话里零散的同音片段会被攒成一次唤醒。
-                                self._confirm_count = 0
-                            elif self._confirm_count + 1 >= max(1, int(self.config.confirm_hits)):
+                            seg = full
+                    else:
+                        frag = (partial or "").strip()
+                        if frag:
+                            new_text_arrived = True
+                            seg = frag
+
+                if not awaiting_until:
+                    # S0 被动常听
+                    if seg:
+                        if now - last_passive_change < 999 and new_text_arrived:
+                            last_passive_change = now
+                        elif not new_text_arrived and not last_passive_change:
+                            last_passive_change = now
+
+                        if now - last_hit_at > 1.2:
+                            self._confirm_count = 0
+
+                        in_close_guard = now < recent_close_until
+                        if cur_full_mode:
+                            if in_close_guard:
+                                matched, _, _ = _match_passive_wake(seg, self.config.variants)
+                            else:
+                                matched = match_wake(seg, self.config.variants)
+                        else:
+                            matched = match_wake(seg, self.config.variants)
+
+                        tts_blocked = False
+                        if matched:
+                            tts_blocked = await self._browser_tts_playing()
+                            if tts_blocked:
+                                if now - getattr(self, "_last_echo_metric_at", 0.0) >= 1.0:
+                                    self._last_echo_metric_at = now
+                                    self._metric("echo_filtered")
+                                matched = None
+
+                        if matched:
+                            need_confirm = max(1, int(self.config.confirm_hits))
+                            if self._confirm_count == 0:
+                                first_hit_at = now
+                            # 同一文本重复出 partial 不算新命中，除非稳定等待超时兜底
+                            if seg != last_hit_seg or now - last_hit_at >= 0.45:
+                                self._confirm_count += 1
+                                last_hit_seg = seg
+                                last_hit_at = now
+                            confirmed = (
+                                self._confirm_count >= need_confirm
+                                or (now - first_hit_at >= 0.65 and now - last_hit_at >= 0.45)
+                            )
+                            if confirmed and now - self._last_wake_at >= self.config.cooldown_s:
                                 self._confirm_count = 0
                                 self._last_wake_at = now
-                                woken_prefix = fresh_norm
-                                self.events.append({"type": "wake", "matched": matched, "text": full})
-                                logger.info("唤醒命中：%s（原文 %r）", matched, full)
-                                # 应答不能阻塞主循环（同步播报 4 秒会把用户紧跟唤醒词
-                                # 说的指令整段丢掉，真机实测只剩「表」），也不能在用户
-                                # 还在说的时候插进去（回声会把指令盖掉）。所以只登记
-                                # 「该在哪个时刻播」，等用户停下来再播。
+                                self._wake_started_monotonic = now
+                                self._wake_latencies_ms.append(max(0.0, (now - first_hit_at) * 1000.0))
+                                self._metric("asr_fallback_used")
+                                display_full = last_seen_full if cur_full_mode else seg
+                                self.events.append({"type": "wake", "matched": matched, "text": display_full})
+                                logger.info("唤醒命中：%s（原文 %r）", matched, display_full)
+
+                                win_base = ""
+                                if cur_full_mode:
+                                    # seg 是 full 的后缀增量：win_base 为 seg 之前的已消费基线
+                                    idx_raw = last_seen_full.rfind(seg) if seg else -1
+                                    win_base = (
+                                        last_seen_full[:idx_raw]
+                                        if idx_raw >= 0
+                                        else last_seen_full[: max(0, len(last_seen_full) - len(seg))]
+                                    )
+                                    win_raw = last_seen_full[len(win_base) :]
+                                else:
+                                    win_raw = seg
+
+                                collected = _strip_leading_wake_words(seg, self.config.variants)
+                                last_change_at = now
+                                awaiting_until = now + self.config.utterance_max_s
                                 pending_ack_at = now + max(0.0, self.config.ack_delay_s)
-                                pending_ack_basis = full
+                                ack_sent = False
                                 if self.config.ack_delay_s <= 0:
                                     pending_ack_at = 0.0
                                     self._ack()
-                                awaiting_until = now + self.config.utterance_max_s
-                                last_change_at = now
-                                # 同句里唤醒词后面已经说出的话不能丢
-                                collected = command
-                            else:
-                                self._confirm_count += 1
+                                    ack_sent = True
+                                self._update_capture(
+                                    "wake_confirmed",
+                                    partial_text=collected,
+                                    started_mono=now,
+                                    last_change_mono=last_change_at,
+                        in_speech=bool(collected),
+                                )
+                        else:
+                            # 未命中：非唤醒的环境话在静默 1.5s 后并入已消费基线，避免污染后续增量
+                            if full_mode and last_seen_full and committed_text != last_seen_full:
+                                if last_passive_change and now - last_passive_change >= 1.5:
+                                    committed_text = last_seen_full
+                                    self._confirm_count = 0
+                                    last_passive_change = now
+                else:
+                    # S1/S2 唤醒后收话窗口（唤醒当帧已完成初始化，这里只处理后续新增文本）
+                    if new_text_arrived:
+                        if cur_full_mode:
+                            win_raw = _slice_after_prefix(last_seen_full, win_base)
+                        elif frag:
+                            win_raw = _merge_fragment(win_raw, frag)
+                        command_now = _strip_leading_wake_words(win_raw, self.config.variants)
+                        if command_now and command_now != collected:
+                            collected = command_now
+                            last_change_at = now
+                            self._update_capture(
+                                "command_capture",
+                                partial_text=collected,
+                                last_change_mono=last_change_at,
+                                in_speech=True,
+                            )
+
                 if pending_ack_at and now >= pending_ack_at:
-                    if full_text == pending_ack_basis:
-                        # 用户停在唤醒词后（正常交互）→ 播报应答，提示可以说了
+                    if not collected and now < awaiting_until:
                         self._ack()
-                    else:
+                        ack_sent = True
+                    elif collected:
                         logger.info("唤醒后用户继续在说，跳过应答播报（避免回声盖住指令）")
                     pending_ack_at = 0.0
-                    pending_ack_basis = ""
-                if not awaiting_until:
-                    continue
-                # 一个字都没收到时不能按静音收口：实测 ASR 的 partial 延迟常超过
-                # ``utterance_silence_s``，提前关窗会把用户随后说的指令整句丢掉。
-                quiet = bool(collected) and now - last_change_at >= self.config.utterance_silence_s
-                expired = now >= awaiting_until
-                if not (quiet or expired):
-                    continue
-                command = strip_reply_echo(collected, self.config.reply_text).strip()
-                if command:
-                    self.events.append({"type": "utterance", "text": command})
-                    logger.info("唤醒后收到一句话：%r", command)
-                    await controller.publish_utterance(command, matched="wake")
-                    # 已消费的文本并入锚点，下一次唤醒只看之后新增的部分
-                    anchor = full_text
-                    # 契约 B 兜底：页面没打开时让 Java 直接建任务
-                    # （POST /api/v1/internal/wake/execute，best-effort，绝不中断监听）
-                    await self._deliver_fallback(command)
-                awaiting_until = 0.0
-                last_change_at = 0.0
-                collected = ""
-                fresh_best = ""
-                pending_ack_at = 0.0
-                pending_ack_basis = ""
-                # 一句已收口：必须放行下一次唤醒。``woken_prefix`` 存的是「全量文本」，
-                # 而流式 ASR 的 ``current_text()`` 在同一个会话里只累加不清空，
-                # 旧文本永远以唤醒词开头 → 不清零就等于「一个 ASR 会话只能唤醒一次」
-                # （真机实测：21:16 之后整份日志只剩心跳）。这里与 ``anchor`` 配合：
-                # ``anchor`` 吃掉已消费文本，``woken_prefix`` 放行新的一句。
-                woken_prefix = ""
+
+                if awaiting_until:
+                    quiet = bool(collected) and now - last_change_at >= self.config.utterance_silence_s
+                    expired = now >= awaiting_until
+                    if not (quiet or expired):
+                        if now - last_capture_push >= 0.4:
+                            last_capture_push = now
+                            speaking_now = bool(collected) and now - last_change_at < 0.45
+                            self._update_capture(
+                                "command_capture" if collected else "wake_confirmed",
+                                partial_text=collected,
+                                last_change_mono=last_change_at,
+                                in_speech=speaking_now,
+                            )
+                        continue
+                    command = collected.strip()
+                    if ack_sent:
+                        command = strip_reply_echo(command, self.config.reply_text).strip()
+                        if not command and not expired:
+                            last_change_at = now
+                            self._update_capture(
+                                "wake_confirmed",
+                                partial_text="",
+                                last_change_mono=last_change_at,
+                                in_speech=False,
+                            )
+                            continue
+                    if command:
+                        self.events.append({"type": "utterance", "text": command})
+                        logger.info("唤醒后收到一句话：%r", command)
+                        self.stage = "execute"
+                        if self._wake_started_monotonic:
+                            self._cmd_latencies_ms.append((now - self._wake_started_monotonic) * 1000.0)
+                        self._metric("command_latency_ms_samples")
+                        await self._dispatch_command(command, controller=controller)
+                    else:
+                        self._metric("missed_wake")
+                        if expired:
+                            self._metric("utterance_truncated")
+                    # 推进消费游标：把已收话的全文整体标记为已消费，防止旧唤醒词重放
+                    if full_mode and last_seen_full:
+                        committed_text = last_seen_full
+                    awaiting_until = 0.0
+                    last_change_at = 0.0
+                    last_passive_change = now
+                    collected = ""
+                    win_raw = ""
+                    win_base = ""
+                    pending_ack_at = 0.0
+                    ack_sent = False
+                    self._confirm_count = 0
+                    recent_close_until = now + max(2.5, self.config.cooldown_s)
+                    self._update_capture("passive_listening")
         finally:
             try:
                 await session.close()
             except Exception:  # noqa: BLE001
                 logger.debug("关闭流式 ASR 会话失败", exc_info=True)
+            self._update_capture("passive_listening")
             await controller.aclose()
 
-    async def _deliver_fallback(self, command: str) -> None:
+    async def _dispatch_command(
+        self,
+        command: str,
+        *,
+        controller: Optional[WakeController] = None,
+        redis: Any = None,
+        user_id: Optional[int] = None,
+        context: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """S3 统一分发：页面就绪走共享 Redis 指令队列（前端轮询认领执行），否则走原发布 + Java 兜底。
+
+        两条路径互斥（同一 ``request_id`` 语义）：
+          - 有页面监听（``verbot:wake:ui:ready``）：入 ``verbot:wake:queue:{user_id}``，
+            不再写 ``LAST_KEY``、也不立即打 Java 兜底，避免页面建一次、兜底又建一次；
+            另起一个超时看门狗：若前端迟迟不认领（或认领后不回 ack），再由守护补 Java 兜底
+            （携带同一个 ``request_id``，Java 侧幂等去重）。
+          - 无页面监听：保持历史行为 ``publish_utterance`` + ``_deliver_fallback``。
+        """
+        controller = controller or self.controller or WakeController()
+        redis_client = redis
+        if redis_client is None:
+            try:
+                redis_client = controller._client()
+            except Exception:  # noqa: BLE001
+                redis_client = None
+        tts_text = getattr(self, "_last_tts_text", "") or ""
+        if tts_text:
+            cleaned = strip_reply_echo(command, tts_text)
+            if cleaned != command:
+                self._metric("echo_filtered")
+                logger.info("从唤醒指令中剪掉浏览器 TTS 回声：%r → %r", command, cleaned)
+                command = cleaned
+        if not command.strip():
+            return {"state": "empty_after_echo_strip", "text": ""}
+        uid = await resolve_wake_user_id(redis_client, int(user_id or 0))
+        presence: Optional[dict[str, Any]] = None
+        try:
+            if uid > 0 and redis_client is not None:
+                presence = await arb.read_presence(redis_client, uid)
+            ready = arb.is_ui_ready_for_command(presence)
+        except Exception as exc:  # noqa: BLE001 - Redis 异常时按「无页面」保守处理
+            logger.warning("读取前端唤醒就绪状态失败（转无页面路径）：%s", exc)
+            ready = False
+        request_id: Optional[str] = None
+        if ready:
+            try:
+                ctx = dict(context or {})
+                for k in ("active_agent_id", "workspace_path"):
+                    if ctx.get(k) is None and presence and presence.get(k) is not None:
+                        ctx[k] = presence.get(k)
+                item = await enqueue_command(redis_client, uid, command, context=ctx)
+                request_id = str(item.get("request_id") or "") or None
+                self._metric("ui_queue_dispatched")
+                self.events.append({"type": "queued", "request_id": request_id, "text": command})
+                logger.info("唤醒指令已进入前端队列（request_id=%s）：%r", request_id, command)
+                if request_id:
+                    self._spawn_ui_fallback_watch(redis_client, uid, request_id, command, ctx)
+                return item
+            except Exception as exc:  # noqa: BLE001 - 入队失败退回传统路径，不丢指令
+                logger.warning("前端唤醒队列入队失败，回退 publish_utterance+兜底：%s", exc)
+        await controller.publish_utterance(command, matched="wake", user_id=uid if uid > 0 else None)
+        await self._deliver_fallback(command, request_id=request_id, context=presence or context)
+        return {"state": "legacy_fallback", "text": command, "request_id": request_id}
+
+    def _spawn_ui_fallback_watch(
+        self,
+        redis_client: Any,
+        user_id: int,
+        request_id: str,
+        command: str,
+        context: dict[str, Any],
+    ) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._ui_fallback_watch(redis_client, user_id, request_id, command, context))
+        self._ui_fallback_tasks.add(task)
+        task.add_done_callback(self._ui_fallback_tasks.discard)
+
+    async def _ui_fallback_watch(
+        self,
+        redis_client: Any,
+        user_id: int,
+        request_id: str,
+        command: str,
+        context: dict[str, Any],
+    ) -> None:
+        """前端认领超时兜底：只在条目仍 pending / 超时未 ack 时才接管，正常执行绝不重复建单。"""
+        claim_timeout = max(0.5, float(self.config.ui_claim_timeout_s or 5.0))
+        ack_timeout = max(claim_timeout + 0.5, float(self.config.ui_ack_timeout_s or 20.0))
+        try:
+            deadline = time.monotonic() + ack_timeout
+            await asyncio.sleep(claim_timeout)
+            while True:
+                item = await arb.find_item(redis_client, user_id, request_id)
+                if item is None or str(item.get("state")) in arb.TERMINAL_STATES:
+                    return
+                state = str(item.get("state"))
+                now_ts = time.time()
+                if state == "claimed" and item.get("claimed_by") == "fallback":
+                    return
+                should_takeover = state == "pending" and (now_ts - float(item.get("at") or 0.0)) >= claim_timeout
+                if state == "claimed" and item.get("claimed_by") == "ui":
+                    claimed_at = float(item.get("claimed_at") or now_ts)
+                    if time.monotonic() >= deadline or now_ts - claimed_at >= ack_timeout:
+                        should_takeover = True
+                if should_takeover:
+                    allow_ui = state == "claimed" and item.get("claimed_by") == "ui"
+                    taken = await arb.mark_claim_for_fallback(
+                        redis_client, user_id, request_id, allow_ui_takeover=allow_ui
+                    )
+                    if taken is None:
+                        return
+                    fb = self._resolve_fallback()
+                    if fb is not None:
+                        kw: dict[str, Any] = {"request_id": request_id}
+                        ws = context.get("workspace_path")
+                        if isinstance(ws, str) and ws.strip():
+                            kw["workspace_path"] = ws.strip()
+                        aid = context.get("active_agent_id")
+                        if isinstance(aid, int) and aid > 0:
+                            kw["agent_id"] = aid
+                        try:
+                            ok = await self._call_fallback(fb, command, kw)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("唤醒超时兜底投递异常：%s", exc)
+                            ok = False
+                        await arb.mark_fallback_done(
+                            redis_client, user_id, request_id, ok=bool(ok)
+                        )
+                        if ok:
+                            self._metric("java_fallback_delivered")
+                    return
+                await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 看门狗异常绝不冒泡打断事件循环
+            logger.debug("前端唤醒超时看门狗结束（%s）：%s", request_id, exc)
+
+    def _resolve_fallback(self) -> Optional[WakeFallbackClient]:
+        if not self._fallback_resolved:
+            self._fallback_resolved = True
+            if self.fallback is None:
+                self.fallback, self._fallback_reason = build_wake_fallback()
+                if self.fallback is None:
+                    logger.warning("唤醒兜底未启用：%s", self._fallback_reason)
+        return self.fallback
+
+    @staticmethod
+    async def _call_fallback(fb: Any, command: str, kwargs: dict[str, Any]) -> bool:
+        try:
+            return bool(await fb.deliver(command, **kwargs))
+        except TypeError:
+            # 兼容旧测试桩 / 旧实现（签名只有 ``deliver(text)``）
+            return bool(await fb.deliver(command))
+
+    async def _deliver_fallback(
+        self,
+        command: str,
+        *,
+        request_id: Optional[str] = None,
+        context: Optional[dict[str, Any]] = None,
+    ) -> None:
         """把刚发布的指令交给 Java 建任务（契约 B，best-effort）。
 
         调用的是 ``WAKE_FALLBACK_PATH``（``/api/v1/internal/wake/execute``）。
@@ -967,19 +1614,357 @@ class WakeDaemon:
         未配置三要件时只记一次 warning，不伪造成功。
         """
         try:
-            if not self._fallback_resolved:
-                self._fallback_resolved = True
-                if self.fallback is None:
-                    self.fallback, self._fallback_reason = build_wake_fallback()
-                    if self.fallback is None:
-                        logger.warning("唤醒兜底未启用：%s", self._fallback_reason)
-            if self.fallback is None:
+            fb = self._resolve_fallback()
+            if fb is None:
                 return
-            ok = await self.fallback.deliver(command)
+            kw: dict[str, Any] = {}
+            if request_id:
+                kw["request_id"] = request_id
+            ctx = context or {}
+            ws = ctx.get("workspace_path")
+            if isinstance(ws, str) and ws.strip():
+                kw["workspace_path"] = ws.strip()
+            aid = ctx.get("active_agent_id")
+            if isinstance(aid, int) and aid > 0:
+                kw["agent_id"] = aid
+            ok = await self._call_fallback(fb, command, kw)
             self.events.append({"type": "fallback", "ok": ok, "text": command})
+            if ok:
+                self._metric("java_fallback_delivered")
         except Exception as exc:  # noqa: BLE001 - 兜底失败绝不中断监听
             logger.warning("唤醒兜底异常（继续监听）：%s %s", type(exc).__name__, exc)
             self.events.append({"type": "fallback", "ok": False, "error": type(exc).__name__})
+
+    async def _listen_local_kws(self, audio: queue.Queue) -> None:
+        """本地 VAD → 本地 KWS（S0）→ 唤醒窗口（S1）→ 独立流式 ASR 收指令（S2）→ 分发（S3）。
+
+        与 ``_listen_streaming`` 的关键差异：唤醒判定不再依赖 ASR 全文锚点；KWS 只负责唤醒，
+        指令由每次唤醒新开的独立流式 ASR 会话识别，收口后关闭会话、``detector.reset()`` 回 S0。
+        本地 KWS 模型或依赖不可用时，自动降级回 ``_listen_streaming``（保留回退通道）。
+        """
+        import inspect
+
+        import numpy as np
+
+        controller = self.controller or WakeController()
+        detector = self.kws_detector
+        if detector is None:
+            detector = build_local_kws_detector(
+                model_path=self.config.local_model or "",
+                keywords=self.config.kws_keywords or DEFAULT_KWS_KEYWORDS,
+                vendor_dir=self.config.kws_vendor or "",
+                score=self.config.keywords_score,
+                threshold=self.config.keywords_threshold,
+            )
+            self.kws_detector = detector
+        try:
+            check_fn = getattr(detector, "check_available", None)
+            if callable(check_fn):
+                ok, why = check_fn()
+                if not ok:
+                    raise RuntimeError(why or "本地 KWS 自检未通过")
+            await detector.start()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("本地 KWS 启动失败（%s：%s），降级回 ASR 关键词唤醒", type(exc).__name__, exc)
+            self._metric("kws_unavailable_fallback_asr")
+            try:
+                close_res = detector.close()
+                if inspect.isawaitable(close_res):
+                    await close_res
+            except Exception:  # noqa: BLE001
+                pass
+            # 兼容回退：无论是否注入测试 session factory，都退回现有流式 ASR 唤醒链路
+            await self._listen_streaming(audio)
+            return
+
+        def _new_cmd_session() -> Any:
+            if self.asr_session_factory is not None:
+                return self.asr_session_factory()
+            from app.services.asr import StreamingAsrSession
+
+            return StreamingAsrSession()
+
+        vad_stream = self.vad_stream
+        if vad_stream is None and self.config.require_vad:
+            try:
+                from app.services.vad import get_vad
+
+                cand = get_vad().new_stream()
+                if cand.available():
+                    vad_stream = cand
+                else:
+                    logger.warning("Silero VAD 模型不可用，S0 退化为全量音频送本地 KWS")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Silero VAD 初始化失败（%s），S0 退化为全量送本地 KWS", exc)
+                vad_stream = None
+
+        redis_client = getattr(controller, "redis", None)
+        if redis_client is None:
+            try:
+                redis_client = controller._client()
+            except Exception:  # noqa: BLE001
+                redis_client = None
+        uid = await resolve_wake_user_id(redis_client, int(self.config.user_id or 0))
+        frame_bytes = 1024  # 512 samples * 2 bytes = 32ms @ 16kHz
+        preroll: deque[bytes] = deque(maxlen=max(1, int(self.config.preroll_ms) // 32))
+        postroll_s = max(0.05, float(self.config.postroll_ms) / 1000.0)
+        byte_buf = bytearray()
+        in_voice = False
+        last_voice_at = 0.0
+        last_tts_check = 0.0
+        tts_playing = False
+        cmd_session: Any = None
+        cmd_collected = ""
+        cmd_last_change = 0.0
+        cmd_deadline = 0.0
+        pending_ack_at = 0.0
+        ack_sent = False
+
+        async def _close_cmd_session() -> None:
+            nonlocal cmd_session
+            sess = cmd_session
+            cmd_session = None
+            if sess is not None:
+                try:
+                    await sess.close()
+                except Exception:  # noqa: BLE001
+                    logger.debug("关闭唤醒后指令 ASR 会话失败", exc_info=True)
+
+        async def _reset_kws() -> None:
+            fn = getattr(detector, "reset", None)
+            if callable(fn):
+                res = fn()
+                if inspect.isawaitable(res):
+                    await res
+
+        self.stage = "passive_listening"
+        try:
+            while not self._stop.is_set():
+                try:
+                    chunk = audio.get_nowait()
+                except queue.Empty:
+                    if self.stage == "passive_listening" or cmd_session is None:
+                        await asyncio.sleep(0.02)
+                        continue
+                    # S1/S2 收话阶段队列短暂抽空（麦克风卡顿或测试音频已喂完）：不能 continue 跳过超时检查，
+                    # 否则静音阈值/ACK 延时要等下一帧到达才触发。补 20ms 静音喂给指令 ASR 并继续走收口判定。
+                    await asyncio.sleep(0.02)
+                    chunk = b"\x00" * 640
+                if not chunk:
+                    continue
+                now = time.monotonic()
+
+                if self.stage == "passive_listening":
+                    # 扬声器播报期间不送 KWS，防止 TTS 回声误唤醒（``tts:playing`` 由前端/播放端维护）
+                    if now - last_tts_check >= 0.5:
+                        last_tts_check = now
+                        try:
+                            info = await arb.read_tts_playing(redis_client, uid)
+                            tts_playing = bool(info.get("playing"))
+                            self._last_tts_text = str(info.get("text") or "") if tts_playing else ""
+                        except Exception:  # noqa: BLE001
+                            tts_playing = False
+                    if tts_playing:
+                        if now - getattr(self, "_last_echo_metric_at", 0.0) >= 1.0:
+                            self._last_echo_metric_at = now
+                            self._metric("echo_filtered")
+                        preroll.clear()
+                        byte_buf.clear()
+                        continue
+
+                    byte_buf.extend(chunk)
+                    frames: list[bytes] = []
+                    while len(byte_buf) >= frame_bytes:
+                        frames.append(bytes(byte_buf[:frame_bytes]))
+                        del byte_buf[:frame_bytes]
+                    if not frames:
+                        continue
+                    push_parts: list[bytes] = []
+                    vad_gating = vad_stream is not None and self.config.require_vad
+                    for frame in frames:
+                        if vad_gating:
+                            try:
+                                vev = vad_stream.process(np.frombuffer(frame, dtype=np.int16))
+                                speaking = bool(getattr(vev, "is_speech", False))
+                            except Exception:  # noqa: BLE001
+                                speaking = True
+                            if speaking and not in_voice:
+                                self._metric("vad_started")
+                                push_parts.append(b"".join(preroll))  # 补回 pre-roll 防切首字
+                                in_voice = True
+                            if speaking:
+                                last_voice_at = now
+                            elif in_voice and now - last_voice_at > postroll_s:
+                                self._metric("vad_ended")
+                                in_voice = False
+                            if speaking or in_voice:
+                                push_parts.append(frame)
+                            elif now - last_voice_at <= postroll_s:
+                                push_parts.append(frame)
+                        else:
+                            push_parts.append(frame)
+                        preroll.append(frame)
+                    payload = b"".join(push_parts)
+                    if not payload:
+                        continue
+                    try:
+                        wevents: list[WakeEvent] = await detector.push_audio(payload)
+                    except Exception as exc:  # noqa: BLE001
+                        self._metric("kws_error")
+                        logger.warning("本地 KWS 推理异常：%s", exc)
+                        continue
+                    for wev in wevents:
+                        if now - self._last_wake_at < self.config.cooldown_s:
+                            continue
+                        self._last_wake_at = now
+                        self._wake_started_monotonic = now
+                        self.stage = "wake_confirmed"
+                        self._metric("kws_detected")
+                        lat_ms = float(getattr(wev, "latency_ms", 0.0) or 0.0)
+                        if lat_ms > 0:
+                            self._wake_latencies_ms.append(lat_ms)
+                        kw = getattr(wev, "keyword", "") or "local_kws"
+                        matched_v = getattr(wev, "matched_variant", "") or ""
+                        self.events.append(
+                            {"type": "wake", "matched": matched_v or kw, "text": kw, "source": "local_kws"}
+                        )
+                        logger.info(
+                            "本地 KWS 唤醒命中：keyword=%s variant=%s score=%.3f",
+                            kw, matched_v, float(getattr(wev, "score", 0.0) or 0.0),
+                        )
+                        # S1 → S2：新开独立 ASR 会话，绝不复用 S0 的任何全文状态
+                        # 注意：不再把 preroll（唤醒词本身尾部音频）推给指令 ASR，避免「特」字混入指令；
+                        # 唤醒词之后紧跟的指令音频已在 audio 队列积压或随后到达，由 S2 循环逐帧消费。
+                        try:
+                            cmd_session = _new_cmd_session()
+                            await cmd_session.open()
+                        except Exception as exc:  # noqa: BLE001 - 断网/ASR 异常不能把本地 KWS 拖死
+                            self._metric("command_asr_error")
+                            logger.warning("唤醒后指令 ASR 会话打开失败（%s），回到本地 KWS 监听", exc)
+                            await _close_cmd_session()
+                            try:
+                                await _reset_kws()
+                            except Exception:  # noqa: BLE001
+                                pass
+                            preroll.clear()
+                            byte_buf.clear()
+                            in_voice = False
+                            self._update_capture("passive_listening")
+                            break
+                        preroll.clear()
+                        byte_buf.clear()
+                        cmd_collected = ""
+                        cmd_last_change = now
+                        self._update_capture("wake_confirmed", partial_text="", started_mono=now, last_change_mono=now)
+                        cmd_deadline = now + self.config.utterance_max_s
+                        ack_sent = False
+                        if self.config.ack_delay_s <= 0:
+                            pending_ack_at = 0.0
+                            self._ack()
+                            ack_sent = True
+                        else:
+                            pending_ack_at = now + self.config.ack_delay_s
+                        break
+                    continue
+
+                # S2：唤醒窗口 + 指令采集（此阶段音频不送 KWS）
+                if cmd_session is None:
+                    self._update_capture("passive_listening")
+                    continue
+                try:
+                    partial = await cmd_session.push_audio_chunk(chunk)
+                except Exception as exc:  # noqa: BLE001 - ASR 断流时丢弃本轮指令并回到本地监听
+                    self._metric("command_asr_error")
+                    logger.warning("指令 ASR 收流异常（%s），关闭本轮会话并回到本地 KWS 监听", exc)
+                    await _close_cmd_session()
+                    try:
+                        await _reset_kws()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if vad_stream is not None:
+                        try:
+                            vad_stream.reset()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    preroll.clear()
+                    byte_buf.clear()
+                    in_voice = False
+                    cmd_collected = ""
+                    pending_ack_at = 0.0
+                    ack_sent = False
+                    self._update_capture("passive_listening")
+                    continue
+                full = (cmd_session.current_text() or partial or "").strip()
+                command = strip_wake(full, self.config.variants)
+                if command != cmd_collected:
+                    cmd_collected = command
+                    cmd_last_change = now
+                    self._update_capture(
+                        "command_capture" if command else "wake_confirmed",
+                        partial_text=command,
+                        last_change_mono=cmd_last_change,
+                        in_speech=bool(command),
+                    )
+                if pending_ack_at and now >= pending_ack_at:
+                    if not cmd_collected and now < cmd_deadline:
+                        self._ack()
+                        ack_sent = True
+                    pending_ack_at = 0.0
+                quiet = bool(cmd_collected) and now - cmd_last_change >= self.config.utterance_silence_s
+                expired = now >= cmd_deadline
+                if not (quiet or expired):
+                    if now - float(self.capture_info.get("updated_at", 0.0)) >= 0.4:
+                        self._update_capture(
+                            "command_capture" if cmd_collected else "wake_confirmed",
+                            partial_text=cmd_collected,
+                            last_change_mono=cmd_last_change,
+                            in_speech=bool(cmd_collected) and now - cmd_last_change < 0.45,
+                        )
+                    continue
+                final_cmd = cmd_collected.strip()
+                if ack_sent:
+                    final_cmd = strip_reply_echo(final_cmd, self.config.reply_text).strip()
+                    if not final_cmd and not expired:
+                        cmd_last_change = now
+                        continue
+                self.stage = "execute"
+                if final_cmd:
+                    self.events.append({"type": "utterance", "text": final_cmd})
+                    logger.info("本地 KWS 唤醒后收到指令：%r", final_cmd)
+                    if self._wake_started_monotonic:
+                        self._cmd_latencies_ms.append((now - self._wake_started_monotonic) * 1000.0)
+                    self._metric("command_latency_ms_samples")
+                    await self._dispatch_command(final_cmd, controller=controller)
+                else:
+                    self._metric("missed_wake")
+                    if expired:
+                        self._metric("utterance_truncated")
+                await _close_cmd_session()
+                try:
+                    await _reset_kws()
+                except Exception:  # noqa: BLE001
+                    logger.debug("重置本地 KWS 流失败", exc_info=True)
+                if vad_stream is not None:
+                    try:
+                        vad_stream.reset()
+                    except Exception:  # noqa: BLE001
+                        pass
+                preroll.clear()
+                byte_buf.clear()
+                in_voice = False
+                pending_ack_at = 0.0
+                ack_sent = False
+                cmd_collected = ""
+                self._update_capture("passive_listening")
+        finally:
+            await _close_cmd_session()
+            try:
+                res = detector.close()
+                if inspect.isawaitable(res):
+                    await res
+            except Exception:  # noqa: BLE001
+                logger.debug("关闭本地 KWS 检测器失败", exc_info=True)
+            await controller.aclose()
 
     def handle_chunk(self, chunk: bytes) -> None:
         """处理一个音频块：识别 → 判断唤醒。抽出来是为了单测能直接喂数据。
@@ -1015,12 +2000,25 @@ class WakeDaemon:
 
     async def _supervise(self) -> None:
         controller = self.controller or WakeController()
+        self._supervised_mode = (self.config.wake_mode or "asr_fallback").strip().lower()
         while not self._stop.is_set():
             enabled = await controller.is_enabled()
-            if enabled and not self.running:
-                self.start()
-            elif not enabled and self.running:
+            mode_override = await controller.get_mode_override()
+            effective_mode = (mode_override or self.config.wake_mode or "asr_fallback").strip().lower()
+            if effective_mode not in ("local_kws", "asr_fallback", "disabled"):
+                effective_mode = "asr_fallback"
+            if self.running and self._supervised_mode != effective_mode:
+                logger.info("唤醒模式热切换：%s → %s", self._supervised_mode, effective_mode)
                 self.stop()
+            self.config.wake_mode = effective_mode
+            self._supervised_mode = effective_mode
+            if enabled and effective_mode != "disabled" and not self.running:
+                self.start()
+            elif (not enabled or effective_mode == "disabled") and self.running:
+                self.stop()
+            elif enabled and effective_mode == "disabled" and not self.running:
+                self.mic_state = "stopped"
+                self.mic_error = "wake_mode=disabled"
             await asyncio.sleep(2)
 
 
@@ -1066,5 +2064,8 @@ def build_default_daemon() -> tuple[WakeDaemon, Optional[str]]:
 
         return StreamingAsrSession()
 
-    daemon = WakeDaemon(audio_source=_audio_source, asr_session_factory=_session)
+    # 始终注入 ``asr_session_factory``：local_kws 模式下它既用于 S2 指令识别，也在 KWS 不可用时回退。
+    daemon = WakeDaemon(
+        config=WakeConfig.from_env(), audio_source=_audio_source, asr_session_factory=_session
+    )
     return daemon, None

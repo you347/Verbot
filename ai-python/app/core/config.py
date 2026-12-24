@@ -466,6 +466,18 @@ class Settings(BaseSettings):
     verbot_wake_agent_id: int = 0
     #: 可选：兜底建任务使用的工作区路径；留空表示不指定
     verbot_wake_workspace: str = ""
+    #: 唤醒模式：asr_fallback（流式 ASR + 关键词，默认回退通道）/ local_kws（本地 sherpa-onnx KWS）/ disabled
+    verbot_wake_mode: str = "asr_fallback"
+    #: 本地 KWS 模型目录（含 encoder/decoder/joiner onnx 与 tokens.txt）或配置文件路径
+    verbot_wake_local_model: str = ""
+    #: 本地 KWS 关键词文件（默认取模型目录 keywords.txt）
+    verbot_wake_keywords_file: str = ""
+    #: 本地 KWS 自定义关键词得分（留空用模型默认）
+    verbot_wake_keywords_score: str = ""
+    #: sherpa-onnx 解压目录（免 pip 安装到全局环境）；默认仓库 .run/kws-vendor
+    verbot_wake_kws_vendor: str = ""
+    #: 全局麦克风入口是否先过本地 VAD（静音不上行云端 ASR）
+    verbot_wake_require_vad: bool = True
 
     # ---------- 语音双通道：本地通道地址（D40） ----------
     # 本地语音通道 = SenseVoice-Small 独立 HTTP 服务（OpenAI 兼容 POST /v1/audio/transcriptions）。

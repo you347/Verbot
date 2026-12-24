@@ -22,13 +22,21 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+
+import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -168,5 +176,67 @@ class InternalWakeServiceImplTest {
         assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
         verify(agentMapper, never()).selectOne(any());
         verify(taskService, never()).createAndDispatch(anyLong(), any(TaskCreateRequest.class));
+    }
+
+    @Test
+    @DisplayName("幂等：同一 request_id 第二次到达直接返回已建 task_id，不重复建任务")
+    void execute_sameRequestId_returnsCachedTaskWithoutRecreating() {
+        @SuppressWarnings("unchecked")
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.get("verbot:wake:task:1:req-1")).thenReturn(null, "789");
+        when(ops.setIfAbsent(eq("verbot:wake:task:1:req-1"), anyString(), any(Duration.class))).thenReturn(true);
+        service.setStringRedisTemplate(redis);
+
+        when(userMapper.selectById(1L)).thenReturn(user(1L));
+        when(agentMapper.selectOne(any())).thenReturn(agent(3L, 1L, "C:/agent-workspace"));
+        when(taskService.createAndDispatch(anyLong(), any(TaskCreateRequest.class))).thenReturn(789L);
+
+        WakeExecuteRequest req = request(1L, 3L, "列出任务列表");
+        req.setRequestId("req-1");
+
+        WakeExecuteData first = service.execute(req);
+        WakeExecuteData second = service.execute(req);
+
+        assertEquals(789L, first.getTaskId());
+        assertEquals(789L, second.getTaskId());
+        assertEquals("executing", second.getStatus());
+        verify(taskService, times(1)).createAndDispatch(anyLong(), any(TaskCreateRequest.class));
+    }
+
+    @Test
+    @DisplayName("幂等：setIfAbsent 抢占失败（他端已建）→ 返回他端 task_id 而不重复建")
+    void execute_concurrentClaim_waitsAndReturnsWinnerTaskId() {
+        @SuppressWarnings("unchecked")
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.get("verbot:wake:task:1:req-2")).thenReturn(null, "reserved:other", "456");
+        when(ops.setIfAbsent(eq("verbot:wake:task:1:req-2"), anyString(), any(Duration.class))).thenReturn(false);
+        service.setStringRedisTemplate(redis);
+
+        WakeExecuteRequest req = request(1L, 3L, "列出任务列表");
+        req.setRequestId("req-2");
+
+        WakeExecuteData data = service.execute(req);
+
+        assertEquals(456L, data.getTaskId());
+        verify(taskService, never()).createAndDispatch(anyLong(), any(TaskCreateRequest.class));
+        verify(userMapper, never()).selectById(anyLong());
+    }
+
+    @Test
+    @DisplayName("幂等：不带 request_id 保持原有行为每次都建任务")
+    void execute_withoutRequestId_keepsLegacyBehavior() {
+        when(userMapper.selectById(1L)).thenReturn(user(1L));
+        when(agentMapper.selectOne(any())).thenReturn(agent(3L, 1L, "C:/agent-workspace"));
+        when(taskService.createAndDispatch(anyLong(), any(TaskCreateRequest.class))).thenReturn(111L);
+
+        assertEquals(111L, service.execute(request(1L, 3L, "列出任务列表")).getTaskId());
+        assertEquals(111L, service.execute(request(1L, 3L, "列出任务列表")).getTaskId());
+        verify(taskService, times(2)).createAndDispatch(anyLong(), any(TaskCreateRequest.class));
     }
 }

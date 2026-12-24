@@ -312,6 +312,39 @@ class TestFileReadFormats:
         assert result.ok is False
         assert "不支持" in result.message
 
+    def test_read_prisma_schema_as_text(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "schema.prisma").write_text(
+            'datasource db {\n  provider = "postgresql"\n}\n', encoding="utf-8"
+        )
+        result = run(file_read(str(workspace / "schema.prisma"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert result.data["ext"] == ".prisma"
+        assert "provider" in result.data["content"]
+
+    def test_read_extensionless_text_like_dockerfile(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "Dockerfile").write_text("FROM node:20-alpine\n", encoding="utf-8")
+        result = run(file_read(str(workspace / "Dockerfile"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert "FROM node" in result.data["content"]
+
+    def test_unknown_binary_still_unsupported(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "blob.bin").write_bytes(b"\x89PNG\x00\x00\x01\x02\x03")
+        result = run(file_read(str(workspace / "blob.bin"), workspace_path=str(workspace)))
+        assert result.ok is False
+        assert "不支持的格式" in result.message
+
+    def test_sensitive_prisma_like_env_still_blocked(self, tmp_path: Path) -> None:
+        from app.schemas.common import ApiError
+
+        workspace = self._ws(tmp_path)
+        (workspace / ".env.prisma").write_text("SECRET=1", encoding="utf-8")
+        with pytest.raises(ApiError) as exc:
+            run(file_read(str(workspace / ".env.prisma"), workspace_path=str(workspace)))
+        assert exc.value.code == 40301
+
     def test_video_returns_explicit_unsupported(self, tmp_path: Path) -> None:
         workspace = self._ws(tmp_path)
         (workspace / "clip.mp4").write_bytes(b"\x00\x00\x00\x18")

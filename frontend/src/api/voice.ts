@@ -140,3 +140,154 @@ export async function fetchWakeUtterance(since?: number): Promise<WakeUtterance 
   })
   return response.data ?? null
 }
+
+/* ---------------- 唤醒跨端路由仲裁（前端队列消费 / Java 兜底互斥） ---------------- */
+
+export type WakeQueueState = 'pending' | 'claimed' | 'prefilled' | 'executed' | 'fallback'
+
+export interface WakeQueueItem {
+  request_id: string
+  text: string
+  matched: string
+  at: number
+  user_id: number
+  state: WakeQueueState | string
+  task_id: number | null
+}
+
+export interface WakePendingResponse {
+  items: WakeQueueItem[]
+  server_time: number
+}
+
+export interface WakePresencePayload {
+  listening: boolean
+  visible: boolean
+  voice_page_open: boolean
+  wake_autosubmit: boolean
+  busy?: boolean
+  active_agent_id?: number | null
+  workspace_path?: string | null
+  wake_enabled?: boolean
+}
+
+export interface WakeClaimResult {
+  claimed: boolean
+  state: string
+  task_id: number | null
+}
+
+export interface WakeAckPayload {
+  request_id: string
+  ok?: boolean
+  task_id?: number | null
+  state?: string | null
+}
+
+export interface WakeHealth {
+  enabled: boolean
+  state: string
+  daemon: Record<string, unknown> & {
+    state?: string
+    state_label?: string
+    stage?: string
+    wake_mode?: string
+    require_vad?: boolean
+    error?: string
+    capture?: WakeCaptureTelemetry
+  }
+  presence: Record<string, unknown>
+  queue_pending: number
+  config: Record<string, unknown> & {
+    wake_mode?: string
+    require_vad?: boolean
+    local_model?: string
+    keywords?: string[]
+    keywords_score?: number
+    keywords_threshold?: number
+    utterance_max_s?: number
+    utterance_silence_s?: number
+  }
+  metrics: Record<string, number | string | null>
+  capture?: WakeCaptureTelemetry
+}
+
+/** 唤醒后收音实时遥测（由守护落盘、/wake/health 现场计算） */
+export interface WakeCaptureTelemetry {
+  active: boolean
+  stage?: string
+  started_at?: number
+  elapsed_s?: number
+  max_s?: number
+  remaining_s?: number
+  silence_s?: number
+  silence_remaining_s?: number | null
+  partial_text?: string
+  in_speech?: boolean
+  server_now?: number
+}
+
+/** 上报语音页在线/可见/监听心跳（页面关掉或不可见时守护自动改走 Java 直接建任务） */
+export async function reportWakePresence(
+  payload: WakePresencePayload,
+  timeoutMs = 5000
+): Promise<void> {
+  await voiceClient.post('/api/v1/voice/wake/presence', payload, { timeout: timeoutMs })
+}
+
+/** 拉取当前用户未消费的唤醒指令队列（pending / claimed） */
+export async function fetchWakePending(): Promise<WakePendingResponse> {
+  const response = await voiceClient.get<WakePendingResponse>('/api/v1/voice/wake/pending', {
+    timeout: 8000
+  })
+  return response.data
+}
+
+/** 原子认领一条指令（与 Java 兜底互斥） */
+export async function claimWakeItem(requestId: string): Promise<WakeClaimResult> {
+  const response = await voiceClient.post<WakeClaimResult>(
+    '/api/v1/voice/wake/claim',
+    { request_id: requestId },
+    { timeout: 8000 }
+  )
+  return response.data
+}
+
+/** 回执消费结果（prefill / task_id / 失败释放给兜底） */
+export async function ackWakeItem(payload: WakeAckPayload): Promise<{ ok: boolean; state: string }> {
+  const response = await voiceClient.post<{ ok: boolean; state: string }>(
+    '/api/v1/voice/wake/ack',
+    payload,
+    { timeout: 8000 }
+  )
+  return response.data
+}
+
+/** 上报 TTS 播报状态（守护据此做回声抑制；fire-and-forget 场景调用方自行 catch） */
+export async function reportWakeTtsPlaying(payload: {
+  playing: boolean
+  text?: string | null
+  duration_ms?: number | null
+}): Promise<void> {
+  await voiceClient.post('/api/v1/voice/wake/tts-playing', payload, { timeout: 4000 })
+}
+
+/** 拉取唤醒守护运行状态、阶段、配置与指标 */
+export async function fetchWakeHealth(): Promise<WakeHealth> {
+  const response = await voiceClient.get<WakeHealth>('/api/v1/voice/wake/health', {
+    timeout: 8000
+  })
+  return response.data
+}
+
+/** 运行时热切换唤醒模式（local_kws / asr_fallback / disabled；空串恢复 .env 默认） */
+export async function setWakeMode(
+  mode: string
+): Promise<{ ok: boolean; mode: string; override: string | null }> {
+  const response = await voiceClient.post<{ ok: boolean; mode: string; override: string | null }>(
+    '/api/v1/voice/wake/mode',
+    { mode },
+    { timeout: 8000 }
+  )
+  return response.data
+}

@@ -16,6 +16,8 @@ silero-VAD（语音活动检测）—— **torch-free 的 ONNX 路径**，用于
   （已实测：不会连带导入 torch）
 - 推理：``onnxruntime.InferenceSession``，输入 ``input[1,512] float32`` / ``state[2,1,128] float32`` /
   ``sr`` int64，输出 ``output[1,1]``（语音概率）与 ``stateN``
+  **注意**：silero v5 ONNX（16kHz）官方前处理要求把**上一帧末尾 64 个采样**拼在本帧 512 个采样
+  前面（``input`` 实际形状 ``[1, 576]``），漏掉上下文会让模型输出恒 ~0.03、state 饱和、永远检不出语音。
 
 依据
 ----
@@ -46,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 #: 16kHz 下单帧采样数（silero v5 ONNX 固定要求）
 FRAME_SAMPLES = 512
+#: 16kHz 下官方 OnnxWrapper 拼接的前文上下文采样数（8kHz 时为 32，本项目固定 16kHz）
+CONTEXT_SAMPLES = 64
 #: 采样率（与 P1 §3.2 音频参数一致：pcm_16bit_16khz_mono）
 SAMPLING_RATE = 16000
 #: 模型在 wheel 内的相对路径
@@ -131,11 +135,28 @@ class SpeechEndDetector:
 
 
 def model_path() -> Optional[Path]:
-    """定位 wheel 内附带的 ONNX 模型；找不到返回 ``None``。
+    """定位 ``silero_vad.onnx``；找不到返回 ``None``。
 
     用 ``importlib.util.find_spec`` **只定位包目录、不执行包**——
     否则 ``silero_vad/__init__.py`` 会链式 ``import torch``（已实测）。
+
+    查找顺序：
+      1. 环境变量 ``VERBOT_VAD_MODEL_PATH``（显式指定）；
+      2. 仓库 ``.run/models/silero_vad.onnx``（``fetch-wake-assets.py --vad`` 落点，免 torch）；
+      3. ``silero_vad`` wheel 内置模型。
     """
+    import os
+
+    override = os.getenv("VERBOT_VAD_MODEL_PATH", "").strip()
+    if override:
+        custom = Path(override)
+        if custom.is_file():
+            return custom
+    here = Path(__file__).resolve()
+    for parent in (here.parents[3], here.parents[2]):
+        candidate = parent / ".run" / "models" / "silero_vad.onnx"
+        if candidate.is_file():
+            return candidate
     try:
         spec = importlib.util.find_spec("silero_vad")
     except (ImportError, ValueError, ModuleNotFoundError):
@@ -177,6 +198,7 @@ class SileroVad:
         )
         self._session = None
         self._state: Optional[np.ndarray] = None
+        self._context: Optional[np.ndarray] = None
         self._load_failed = False
 
     # -- 可用性 -------------------------------------------------------------
@@ -198,8 +220,12 @@ class SileroVad:
         try:
             import onnxruntime as ort  # 延迟导入，避免拖慢启动
 
+            # 守护进程常驻后台跑，限制单线程推理，避免 ONNX 默认多线程池空转吃满 CPU
+            sess_opts = ort.SessionOptions()
+            sess_opts.intra_op_num_threads = 1
+            sess_opts.inter_op_num_threads = 1
             self._session = ort.InferenceSession(
-                str(path), providers=["CPUExecutionProvider"]
+                str(path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
             )
         except Exception as exc:  # noqa: BLE001 - 任何加载失败都降级为不可用
             logger.warning("加载 silero-vad ONNX 失败：%s（将退回 push-to-talk）", type(exc).__name__)
@@ -214,33 +240,64 @@ class SileroVad:
     def reset(self) -> None:
         """重置模型状态与判定器（每次新会话调用）。"""
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, CONTEXT_SAMPLES), dtype=np.float32)
         self.detector.reset()
 
     def probability(self, frame: np.ndarray) -> float:
         """对**单帧**（512 采样）返回语音概率；模型不可用时返回 0.0。"""
-        probability, self._state = self.probability_with_state(frame, self._state)
+        probability, self._state, self._context = self.probability_with_context(
+            frame, self._state, self._context
+        )
         return probability
 
     def probability_with_state(
         self, frame: np.ndarray, state: Optional[np.ndarray]
     ) -> tuple[float, Optional[np.ndarray]]:
-        """用调用方持有的模型 state 推理并返回 ``(probability, new_state)``。
+        """兼容接口：用内部上下文 + 外部 ``state`` 推理并返回 ``(probability, new_state)``。
 
-        供 :class:`VadStream` 实现「共享 ONNX 会话、按连接隔离 state」。
+        新代码请用 :meth:`probability_with_context` 同时隔离 context。
+        """
+        prob, new_state, new_ctx = self.probability_with_context(frame, state, self._context)
+        self._context = new_ctx
+        return prob, new_state
+
+    def probability_with_context(
+        self,
+        frame: np.ndarray,
+        state: Optional[np.ndarray],
+        context: Optional[np.ndarray],
+    ) -> tuple[float, Optional[np.ndarray], np.ndarray]:
+        """官方 silero v5 语义推理：``concat([context(64), frame(512)]) → (1, 576)``。
+
+        返回 ``(probability, new_state, new_context)``，context 与 state 全由调用方持有，
+        供 :class:`VadStream` 实现「共享 ONNX 会话、按连接隔离全部状态」。
         """
         if not self._ensure_session():
-            return 0.0, state
+            ctx_fallback = (
+                context
+                if context is not None and context.shape == (1, CONTEXT_SAMPLES)
+                else np.zeros((1, CONTEXT_SAMPLES), dtype=np.float32)
+            )
+            return 0.0, state, ctx_fallback
         x = _to_frame(frame)
+        ctx = (
+            context.astype(np.float32, copy=False)
+            if context is not None and context.shape == (1, CONTEXT_SAMPLES)
+            else np.zeros((1, CONTEXT_SAMPLES), dtype=np.float32)
+        )
+        x_with_ctx = np.concatenate([ctx, x], axis=1)
         outputs = self._session.run(
             None,
             {
-                "input": x,
+                "input": x_with_ctx,
                 "state": state if state is not None else np.zeros((2, 1, 128), dtype=np.float32),
                 "sr": np.array(SAMPLING_RATE, dtype=np.int64),
             },
         )
-        return float(np.asarray(outputs[0]).ravel()[0]), np.asarray(
-            outputs[1], dtype=np.float32
+        return (
+            float(np.asarray(outputs[0]).ravel()[0]),
+            np.asarray(outputs[1], dtype=np.float32),
+            x[:, -CONTEXT_SAMPLES:].copy(),
         )
 
     def new_stream(self) -> "VadStream":
@@ -283,6 +340,7 @@ class VadStream:
             frame_ms=FRAME_SAMPLES / SAMPLING_RATE * 1000.0,
         )
         self._state: Optional[np.ndarray] = None
+        self._context: Optional[np.ndarray] = None
         self.reset()
 
     def available(self) -> bool:
@@ -290,12 +348,19 @@ class VadStream:
 
     def reset(self) -> None:
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, CONTEXT_SAMPLES), dtype=np.float32)
         self.detector.reset()
 
     def process(self, frame: np.ndarray) -> VadEvent:
         if not self._vad.available():
             return VadEvent(probability=0.0, is_speech=False, speech_end=False)
-        probability, self._state = self._vad.probability_with_state(frame, self._state)
+        # 子类/测试桩若只覆写两参数 probability_with_state，保持兼容走原签名
+        if type(self._vad).probability_with_state is not SileroVad.probability_with_state:
+            probability, self._state = self._vad.probability_with_state(frame, self._state)
+        else:
+            probability, self._state, self._context = self._vad.probability_with_context(
+                frame, self._state, self._context
+            )
         return self.detector.push(probability)
 
 
@@ -331,6 +396,7 @@ def get_vad() -> SileroVad:
 
 __all__ = [
     "FRAME_SAMPLES",
+    "CONTEXT_SAMPLES",
     "SAMPLING_RATE",
     "SileroVad",
     "SpeechEndDetector",

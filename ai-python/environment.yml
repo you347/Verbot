@@ -46,6 +46,7 @@ dependencies:
       - openai                # 百炼 OpenAI 兼容接口底层 SDK（langchain-openai 依赖它）
       - prometheus-client     # W6 /metrics（process_* + WS 连接数）
       - dashscope             # 百炼原生 SDK：实时语音识别与语音合成均走 WebSocket，必须用它
+      - pypinyin              # 本地 KWS（sherpa-onnx ppinyin 模型）关键词拼音编码；sherpa-onnx 本体 vendor 到 .run/kws-vendor（D96）
       - tiktoken              # Qwen tokenizer 计量（词表 assets/qwen.tiktoken 随仓库离线分发）
       - redis>=5.0         # Agent 实时状态（app/core/state.py 用 redis.asyncio + protocol=2）；实测 8.1.0
       - chromadb
