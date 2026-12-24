@@ -1,0 +1,73 @@
+{
+  "shots": {
+    "v3-insights-rail": {
+      "file": "ui/v3-insights-rail.png",
+      "imageWidth": 640,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "daymindSection": {
+          "x": 0.0375,
+          "y": 0.919212962962963,
+          "w": 0.925,
+          "h": 0.08819444444444445,
+          "label": "今日日程\nDayMind\n09:00\n晨间阅读 30 分钟（习惯打卡）\n完成\n16:00\n部门月度复盘会\n17:30\n提"
+        },
+        "taskRow": {
+          "x": 0.0375,
+          "y": 0.9914351851851851,
+          "w": 0.925,
+          "h": 0.01597222222222222,
+          "label": "17:30\n提交 12 月报销汇总与周报"
+        },
+        "dispatchArea": {
+          "x": 0.065625,
+          "y": 0.7951388888888888,
+          "w": 0.86875,
+          "h": 0.015277777777777777,
+          "label": "Kwey\n12月报销汇总说明.md（已归档）\ncompleted\n20:53"
+        }
+      }
+    },
+    "v3-workbench-ecosystem-full": {
+      "file": "ui/v3-workbench-ecosystem-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "completionCard": {
+          "x": 0.15442708333333333,
+          "y": 0.24542824074074074,
+          "w": 0.4270833333333333,
+          "h": 0.39537037037037037
+        },
+        "rail": {
+          "x": 0.8333333333333334,
+          "y": 0,
+          "w": 0.16666666666666666,
+          "h": 1
+        }
+      }
+    },
+    "v3-voice-full": {
+      "file": "ui/v3-voice-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "captureCard": {
+          "x": 0.63828125,
+          "y": 0.8451244212962963,
+          "w": 0.34088541666666666,
+          "h": 0.15478877314814815
+        },
+        "panel": {
+          "x": 0.6299479166666667,
+          "y": 0.0927662037037037,
+          "w": 0.3575520833333333,
+          "h": 1.109693287037037
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,276 @@
+{
+  "generatedAt": "2026-12-23T12:51:30.039Z",
+  "shots": {
+    "v3-dialog-plan-full": {
+      "file": "ui/v3-dialog-plan-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "dialog": {
+          "x": 0.3333333333333333,
+          "y": 0.15,
+          "w": 0.3333333333333333,
+          "h": 0.5168547453703703,
+          "label": "计划确认 任务 № 1099 v1 #7c9e2b41d08f Agent 已生成执行计划。确认后开始逐步执行，拒绝则终止本次任务。 如需调整，可先修改计划。 执行步骤 4 步 0"
+        },
+        "steps": {
+          "x": 0.34375,
+          "y": 0.2420283564814815,
+          "w": 0.3125,
+          "h": 0.2804976851851852,
+          "label": "执行步骤 4 步 01 在桌面「报销单_12月」目录检索本月 PDF 发票与报销明细 file_search 步骤 1 / 4 02 读取票据金额、日期与事由，交叉核对重复票据 o"
+        },
+        "confirmBtn": {
+          "x": 0.6104166666666667,
+          "y": 0.622410300925926,
+          "w": 0.04583333333333333,
+          "h": 0.02962962962962963,
+          "label": "确认执行"
+        }
+      }
+    },
+    "v3-plan-card": {
+      "file": "ui/v3-plan-card.png",
+      "imageWidth": 1280,
+      "imageHeight": 1116,
+      "transparent": false,
+      "targets": {
+        "confirmBtn": {
+          "x": 0.83125,
+          "y": 0.9140097970608817,
+          "w": 0.1375,
+          "h": 0.05732680195941218,
+          "label": "确认执行"
+        }
+      }
+    },
+    "v3-dialog-permission-full": {
+      "file": "ui/v3-dialog-permission-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "dialog": {
+          "x": 0.3541666666666667,
+          "y": 0.24622395833333333,
+          "w": 0.2916666666666667,
+          "h": 0.5075520833333333,
+          "label": "操作许可 · 任务 № 1099 Agent 请求在本机执行命令 shell_exec Agent 请求在本机执行命令 shell_exec 待审批 Shell 命令将在沙箱中运行"
+        },
+        "allowBtn": {
+          "x": 0.37395833333333334,
+          "y": 0.6395399305555556,
+          "w": 0.0375,
+          "h": 0.025925925925925925,
+          "label": "允许一次"
+        },
+        "denyBtn": {
+          "x": 0.4708333333333333,
+          "y": 0.6395399305555556,
+          "w": 0.025,
+          "h": 0.025925925925925925,
+          "label": "拒绝"
+        },
+        "command": {
+          "x": 0.4453125,
+          "y": 0.47935474537037037,
+          "w": 0.17395833333333333,
+          "h": 0.053703703703703705,
+          "label": "python merge_expenses.py --month 2026-12 --out /ou"
+        }
+      }
+    },
+    "v3-permission-card": {
+      "file": "ui/v3-permission-card.png",
+      "imageWidth": 1120,
+      "imageHeight": 1096,
+      "transparent": false,
+      "targets": {
+        "allowBtn": {
+          "x": 0.06785714285714285,
+          "y": 0.7749273131520438,
+          "w": 0.12857142857142856,
+          "h": 0.05108032609315318,
+          "label": "允许一次"
+        },
+        "denyBtn": {
+          "x": 0.4,
+          "y": 0.7749273131520438,
+          "w": 0.08571428571428572,
+          "h": 0.05108032609315318,
+          "label": "拒绝"
+        },
+        "command": {
+          "x": 0.3125,
+          "y": 0.4593238697907759,
+          "w": 0.5964285714285714,
+          "h": 0.10580924690724589,
+          "label": "python merge_expenses.py --month 2026-12 --out /ou"
+        }
+      }
+    },
+    "v3-inline-approval-full": {
+      "file": "ui/v3-inline-approval-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "allowBtn": {
+          "x": 0.25078125,
+          "y": 0.5481626157407408,
+          "w": 0.0375,
+          "h": 0.025925925925925925,
+          "label": "允许一次"
+        }
+      }
+    },
+    "v3-inline-approval-card": {
+      "file": "ui/v3-inline-approval-card.png",
+      "imageWidth": 1640,
+      "imageHeight": 818,
+      "transparent": false,
+      "targets": {
+        "allowBtn": {
+          "x": 0.0524390243902439,
+          "y": 0.7751298502902536,
+          "w": 0.08780487804878048,
+          "h": 0.06843874121600978,
+          "label": "允许一次"
+        },
+        "denyBtn": {
+          "x": 0.27926829268292686,
+          "y": 0.7751298502902536,
+          "w": 0.05853658536585366,
+          "h": 0.06843874121600978,
+          "label": "拒绝"
+        }
+      }
+    },
+    "v3-inline-plan-full": {
+      "file": "ui/v3-inline-plan-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {
+        "confirmBtn": {
+          "x": 0.32057291666666665,
+          "y": 0.6041087962962963,
+          "w": 0.03854166666666667,
+          "h": 0.025,
+          "label": "确认执行"
+        }
+      }
+    },
+    "v3-inline-plan-card": {
+      "file": "ui/v3-inline-plan-card.png",
+      "imageWidth": 1640,
+      "imageHeight": 881,
+      "transparent": false,
+      "targets": {
+        "confirmBtn": {
+          "x": 0.21585365853658536,
+          "y": 0.9092037595318319,
+          "w": 0.09024390243902439,
+          "h": 0.06128746231601348,
+          "label": "确认执行"
+        }
+      }
+    },
+    "v3-completion-card": {
+      "file": "ui/v3-completion-card.png",
+      "imageWidth": 1640,
+      "imageHeight": 854,
+      "transparent": false,
+      "targets": {
+        "artifacts": {
+          "x": 0.025609756097560974,
+          "y": 0.3864168618266979,
+          "w": 0.948780487804878,
+          "h": 0.15456674473067916,
+          "label": "12月报销汇总.xlsx xlsx 27.8 KB 12月报销汇总说明.docx docx 40.3 KB"
+        },
+        "firstFile": {
+          "x": 0.025609756097560974,
+          "y": 0.3864168618266979,
+          "w": 0.948780487804878,
+          "h": 0.07494145199063232,
+          "label": "12月报销汇总.xlsx xlsx 27.8 KB"
+        }
+      }
+    },
+    "v3-completion-full": {
+      "file": "ui/v3-completion-full.png",
+      "imageWidth": 3840,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {}
+    },
+    "v3-voice-capture-card": {
+      "file": "ui/v3-voice-capture-card.png",
+      "imageWidth": 1309,
+      "imageHeight": 334,
+      "transparent": false,
+      "targets": {
+        "timer": {
+          "x": 0.8663817799847212,
+          "y": 0.07776427703523693,
+          "w": 0.1137557295645531,
+          "h": 0.13870455182727356,
+          "label": "5.2s / 12s"
+        },
+        "track": {
+          "x": 0.019862490450725745,
+          "y": 0.4796709972894663,
+          "w": 0.9602750190985485,
+          "h": 0.03589120478549397,
+          "label": ""
+        },
+        "text": {
+          "x": 0.019862490450725745,
+          "y": 0.7260491634732218,
+          "w": 0.9602750190985485,
+          "h": 0.19618655949154126,
+          "label": "把桌面这周的报销单整理成表格，周五下班前提醒我交周报。"
+        }
+      }
+    },
+    "v3-voice-panel": {
+      "file": "ui/v3-voice-panel.png",
+      "imageWidth": 1373,
+      "imageHeight": 2397,
+      "transparent": false,
+      "targets": {
+        "captureCard": {
+          "x": 0.023306627822286964,
+          "y": 0.6779875361789783,
+          "w": 0.953386744355426,
+          "h": 0.13948788819065996,
+          "label": "正在收音 · 正在识别指令 5.0s / 12s 开始录制：20:52:21 剩余 7.0s 已录 5.0 秒，最长还可录 7.0 秒 把桌面这周的报销单整理成表格，周五下班前提醒"
+        }
+      }
+    },
+    "v3-pet-deliver": {
+      "file": "ui/v3-pet-deliver.png",
+      "imageWidth": 1056,
+      "imageHeight": 2152,
+      "transparent": true,
+      "targets": {
+        "bubble": {
+          "x": 0.19318181818181818,
+          "y": 0.9358736059479554,
+          "w": 0.6060606060606061,
+          "h": 0.05297397769516728,
+          "label": "报销表做好了，共 24 笔 ¥18,640。周五 17:30 我提醒你交。"
+        },
+        "hit": {
+          "x": 0.07575757575757576,
+          "y": 0.024163568773234202,
+          "w": 0.8409090909090909,
+          "h": 0.9553903345724907,
+          "label": ""
+        }
+      }
+    }
+  }
+}

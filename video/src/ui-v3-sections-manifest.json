@@ -1,0 +1,39 @@
+{
+  "shots": {
+    "v3-insights-rail": {
+      "file": "ui/v3-insights-rail.png",
+      "imageWidth": 640,
+      "imageHeight": 2160,
+      "transparent": false,
+      "targets": {}
+    },
+    "v3-daymind-section": {
+      "file": "ui/v3-daymind-section.png",
+      "imageWidth": 592,
+      "imageHeight": 191,
+      "transparent": false,
+      "targets": {
+        "taskRow": {
+          "x": 0,
+          "y": 0.8188976377952756,
+          "w": 1,
+          "h": 0.18110236220472442
+        }
+      }
+    },
+    "v3-dispatch-section": {
+      "file": "ui/v3-dispatch-section.png",
+      "imageWidth": 592,
+      "imageHeight": 558,
+      "transparent": false,
+      "targets": {
+        "dispatchItem": {
+          "x": 0,
+          "y": 0.7865470852017937,
+          "w": 1,
+          "h": 0.21345291479820627
+        }
+      }
+    }
+  }
+}
