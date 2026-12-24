@@ -107,6 +107,7 @@ desktopPet-master/assets/live2d/
 
 # 本地安装包构建产物（不入库）
 /release/
+/dist-release/
 
 # 评测/演示生成物（本地运行产物，不入库；demo-workspace/output 下已跟踪的基线夹具保持跟踪）
 ai-python/evals/out/
